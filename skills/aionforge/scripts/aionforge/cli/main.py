@@ -937,6 +937,11 @@ def verify_command(
         "--print",
         help="印花检查模式：校验透明通道、alpha 边界白边比例与孤立碎点。",
     ),
+    print_4k: bool = typer.Option(
+        False,
+        "--print-4k",
+        help="工厂印刷级 4K 印花检查：校验长边 ≥ 3000px 及更严格的封闭区镂空与边缘白边标准。",
+    ),
     min_side: int = typer.Option(480, "--min-side", help="宽高最小像素。"),
     json_output: bool = typer.Option(False, "--json", help=_JSON_HELP),
 ) -> None:
@@ -953,6 +958,7 @@ def verify_command(
         ratio=ratio,
         white_bg=white_bg,
         print_quality=print_quality,
+        print_4k=print_4k,
         min_side=min_side,
     )
     ok = all(item["pass"] for item in checks)

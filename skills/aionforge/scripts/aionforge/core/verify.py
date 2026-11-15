@@ -60,6 +60,7 @@ def verify_image(
     ratio: str | None = None,
     white_bg: bool = False,
     print_quality: bool = False,
+    print_4k: bool = False,
     min_side: int = MIN_SIDE,
 ) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
@@ -74,6 +75,9 @@ def verify_image(
         check("file", False, str(image_path), "检查输出路径或先重新出图")
         return checks
     check("file", True, str(image_path))
+
+    if print_4k:
+        print_quality = True
 
     try:
         with Image.open(image_path) as image:
@@ -124,14 +128,25 @@ def verify_image(
                         f"alpha {low}-{high}",
                         "检查 forge cutout 是否已将背景转为透明",
                     )
+                    if print_4k:
+                        max_side = max(width, height)
+                        res_ok = max_side >= 3000
+                        check(
+                            "print.resolution_4k",
+                            res_ok,
+                            f"长边 {max_side}px (目标 ≥ 3000px，工厂 4K 印刷级 300 DPI)",
+                            "使用高分辨率 4K 印花原稿或执行高清超分提取",
+                        )
                     if alpha_ok:
                         border_ratio = alpha_border_white_ratio(image)
+                        max_white_ratio = 0.10 if print_4k else 0.20
                         check(
                             "print.white_edge",
-                            border_ratio <= 0.20,
-                            f"alpha 边界近白 {border_ratio:.1%}",
-                            "用 forge cutout --remove-enclosed-white 或 --ai 重做；"
-                            "图案本身是白色字标时可忽略此项",
+                            border_ratio <= max_white_ratio,
+                            f"alpha 边界近白 {border_ratio:.1%} (上限 {max_white_ratio:.0%})",
+                            "仔细检查并清除封闭区（如字母/图案镂空）白底残留，"
+                            "用 --remove-enclosed-white 重做；"
+                            "图案本身为白色设计时可忽略此项",
                         )
                         specks = alpha_speck_count(image, min_pixels=4)
                         check(
