@@ -45,7 +45,7 @@ uv run --project skills/aionforge/scripts python skills/pdd-help/scripts/pdd_pre
 - `01_main/`：`800×800` 轮播主图（最多 10 张）
 - `02_white_bg/`：纯白 `#FFFFFF` `800×800` 白底商品图
 - `03_detail/`：统一 `750px` 宽详情图（超 `1500px` 自动纵向切分）
-- `04_sku/`：`800×800` SKU 规格图（无 `sku/` 时自动从 `bg_white/` 正面图提取）
+- `04_sku/`：`800×800` SKU 规格图（直接使用阶段 2 合成后的 `bg_white/` 正面实拍白底图，各颜色一一对应）
 - `pdd_manifest.json`、`pdd_attributes.json`（独立可编辑的属性文件，默认读取统一配置文件 [default-config.json](references/default-config.json) 中的**「短袖」「长袖」两套素禾母版**，支持 `--profile 短袖|长袖` 指定或自动识别，也可用 `--config-file` / `--attributes-file` 覆盖）、`05_auxiliary/`（商品白底图与 `2:3` 长图）与 `pdd_listing.json`
 
 ### 第三步：生成拼多多高权重标题（Title）

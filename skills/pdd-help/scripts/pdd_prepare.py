@@ -636,10 +636,10 @@ def cmd_prepare(args: argparse.Namespace) -> int:
                 )
                 part += 1
 
-    # 4. SKU 图 -> 04_sku/ (优先使用 sku/，否则取 bg_white/ 正面图)
-    sku_sources = categories.get("sku", [])
+    # 4. SKU 图 -> 04_sku/ (默认直接使用合成后的 bg_white/ 正面白底图，若无则回退 sku/)
+    sku_sources = [p for p in categories.get("bg_white", []) if "-back" not in p.stem]
     if not sku_sources:
-        sku_sources = [p for p in categories.get("bg_white", []) if "-back" not in p.stem]
+        sku_sources = categories.get("sku", [])
 
     for src in sku_sources:
         with Image.open(src) as raw:
