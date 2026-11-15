@@ -37,7 +37,7 @@
 | --- | --- | --- | --- |
 | `aionforge-print` | 原始印花稿、用户偏好 | `refs/<product>-print.png`、`refs/<product>-core.png`、`facts.print.*` | 正反面方案与左胸小标经用户确认；透明 PNG 无白边碎点、核心图标完整 |
 | `aionforge-product` | `facts.print.placements`、各色正/背面 T 恤实拍 | `refs/*-fit.png`、`bg_white/*`、`canonical.garment*` | 撞色已适配（对比度 ≥3:1）；正背面不串位；文字零重绘 |
-| `aionforge-main` | `canonical.garment`、`canonical.garment_back`、模特图 | `main/*`、`canonical.anchor` | 锚点主图先过检；五官一致、头随姿势自然转动、衣服与 `bg_white` 一致 |
+| `aionforge-main` | `canonical.garment`、`canonical.garment_back`、模特图 | `main/*`、`canonical.anchor` | 锚点主图先过检；五官一致且头随姿势自然转动；衣服尺寸长宽比例、宽松量与袖口/领口做工细节严格与 `bg_white` 白底图保持一致 |
 | `aionforge-detail` | `canonical.anchor`（模特主图）+ `canonical.garment*`（商品图） | `detail/*`、`facts.selling_points` | 模特与衣服同源一致；留白 ≥45%；汉字清晰无乱码 |
 
 ## 全局硬性规则
