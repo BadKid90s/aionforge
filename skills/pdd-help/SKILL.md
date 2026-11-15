@@ -22,8 +22,12 @@ description: >
 
 ### 第一步：盘点素材与合规检测（Check）
 
-1. 确定目标商品工作区（如 `output/<logo>/`）或用户指定的图片文件夹，扫描 `main/`、`bg_white/`、`detail/`、`sku/`，并读取 `.forge/products/<product>/facts.json`（若存在）。
-2. 运行合规检测：
+1. 确定目标商品工作区（如 `output/<logo>/`）或用户指定的图片文件夹，扫描 `main/`、`bg_white/`、`detail/`、`sku/`、`auxiliary/`，并读取 `.forge/products/<product>/facts.json`（若存在）。
+2. **阶段 5 辅助图前置确认（默认执行）**：
+   - 检查 `auxiliary/` 目录：若商品辅助图（`2:3` 商品长图与 `1:1` 白底图）缺失或尚未生成，**必须在推进上架前主动询问用户**：
+     > 「检测到尚未生成拼多多商品辅助图（`2:3` 长图与 `1:1` 纯白底图），是否先执行阶段 5（`aionforge-auxiliary`）生成合规长图与白底图？（推荐执行）」
+   - **交互原则**：**一般默认推荐执行**。若用户确认或默认继续，则先调度 `aionforge-auxiliary` 完成长图与白底图生成及质检；若用户明确要求跳过，再继续后续基础图片适配与上架流程。
+3. 运行合规检测：
    ```bash
    uv run --project skills/aionforge/scripts python skills/pdd-help/scripts/pdd_prepare.py check <工作区或图片目录>
    ```

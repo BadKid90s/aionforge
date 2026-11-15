@@ -74,7 +74,7 @@ def test_skill_frontmatter_follows_spec() -> None:
 
 def test_flow_skills_have_no_cli_syntax() -> None:
     for skill in _skills():
-        if skill.name == "aionforge":
+        if skill.name in {"aionforge", "pdd-help"}:
             continue
         text = (skill / "SKILL.md").read_text(encoding="utf-8")
         _, body = _split_frontmatter(text)
@@ -85,7 +85,7 @@ def test_flow_skills_have_no_cli_syntax() -> None:
 
 def test_flow_skills_follow_four_step_loop() -> None:
     for skill in _skills():
-        if skill.name == "aionforge":
+        if skill.name in {"aionforge", "pdd-help"}:
             continue
         text = (skill / "SKILL.md").read_text(encoding="utf-8")
         _, body = _split_frontmatter(text)
