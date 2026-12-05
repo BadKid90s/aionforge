@@ -49,7 +49,7 @@ output/<logo>/
 | --- | --- | --- | --- |
 | **阶段 1：印花准备** | 高清 4K 工厂印刷级提取、封闭区精细处理与黑/白/灰三色底板质检、正反面分析与左胸小标 | `aionforge-print` | 4K 透明主印花 `refs/<product>-print.png`、左胸核心图标 `refs/<product>-core.png`、`facts.print.placements` |
 | **阶段 2：实拍调色与合成** | 解决印花与 T 恤底色冲突、调整适配印花颜色、合成到 T 恤正面/背面实拍图 | `aionforge-product` | 各色适配印花 `refs/*-fit.png`、正反面实拍商品图 `bg_white/<product>-<color>[-back].png` |
-| **阶段 3：模特主图** | 根据模特图和合成好的 T 恤图生成主图、保留模特原脸、前胸+后背双面印花款必须正面和背面双展示（默认推荐单色匹配全部模特图，也可多色循环轮换模特图；SKU 图由合成白底图承接） | `aionforge-main` | 锚点主图 `main/<product>-<color>-hero.png` 与多姿势主图 |
+| **阶段 3：模特主图** | 根据模特图和合成好的 T 恤图生成主图、保留模特原脸、默认按「一种印花一种专属风格场景、多种姿势」生成，前胸+后背双面印花款必须正面和背面双展示（默认推荐单色匹配全部模特图，也可多色循环轮换模特图；SKU 图由合成白底图承接） | `aionforge-main` | 锚点主图 `main/<product>-<color>-hero.png` 与多姿势主图 |
 | **阶段 4：详情卖点图** | 根据生成的主图和商品实拍图生成详情图、局部放大、正反对比、多场景 | `aionforge-detail` | 详情图 `detail/<product>-<color>-<detail-id>.png` |
 
 一句话包含多步时，严格按 `aionforge-print → aionforge-product → aionforge-main → aionforge-detail` 顺序推进，共用同一个 `product_dir`。
