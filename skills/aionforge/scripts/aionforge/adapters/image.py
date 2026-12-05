@@ -100,10 +100,11 @@ class MultipartEditsImageAdapter:
         self._model = model
 
     async def edit(self, prompt: str, images: Sequence[Path], output: Path) -> Path:
+        field = "image" if len(images) == 1 else "image[]"
         files = []
         for path in images:
             mime = mimetypes.guess_type(path.name)[0] or "image/png"
-            files.append(("image", (path.name, path.read_bytes(), mime)))
+            files.append((field, (path.name, path.read_bytes(), mime)))
         _log.info(
             "Multipart edits POST %simages/edits model=%s refs=%s",
             self._client.base_url,

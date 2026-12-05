@@ -90,6 +90,6 @@ output/<logo>/
 | 编写生图 Prompt 的组段公式 | `references/prompts/formula.md` |
 | 印花提取 / 复杂褶皱合成 Prompt 模板 | `references/prompts/extract.md`、`references/prompts/compose.md` |
 | 模特锚点换衣 / 多姿势裂变 Prompt 模板 | `references/prompts/tryon.md`、`references/prompts/vary.md` |
-| 详情卖点信息图 Prompt 模板 | `references/prompts/infographic.md` |
+| 详情卖点信息图 Prompt 模板与转化合规框架 | `references/detail-framework.md`、`references/prompts/infographic.md` |
 | T 恤姿势套餐与详情图型菜单 | `references/shots-womenswear.md`、`references/catalog/looks.json` |
 | 平台尺寸比例、字体配色与风格锁 | `references/platforms.md`、`references/typography.md`、`references/style-lock.md`、`references/catalog/typography.json` |
