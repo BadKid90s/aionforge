@@ -20,7 +20,7 @@ description: >
 
 | 层级 | 职责边界 | 位置 |
 | --- | --- | --- |
-| **流程层（Skills）** | 只负责业务规则、四步闭环（**思考 → 事实锁定 → 生成 → 检查**）、用户确认门槛、按名称调度工具与失败路由。禁止在流程里硬编码 CLI 参数。 | `aionforge-print`、`aionforge-product`、`aionforge-main`、`aionforge-detail`、`aionforge-auxiliary` |
+| **流程层（Skills）** | 只负责业务规则、四步闭环（**思考 → 事实锁定 → 生成 → 检查**）、用户确认门槛、按名称调度工具与失败路由。禁止在流程里硬编码 CLI 参数。 | `aionforge-print`、`aionforge-product`、`aionforge-main`、`aionforge-detail`、`aionforge-auxiliary`、`pdd-help` |
 | **契约层（Contracts）** | 定义目录结构、`facts.json` 唯一真相源、参考图角色隔离、跨阶段交接门槛。 | [contracts/workspace.md](references/contracts/workspace.md)、[contracts/facts.md](references/contracts/facts.md)、[contracts/reference-roles.md](references/contracts/reference-roles.md)、[contracts/pipeline.md](references/contracts/pipeline.md) |
 | **工具层（Tools）** | 提供无业务假设的确定性原子能力（抠图、指标测量、核心元素提取、色彩适配、本地合成、模型出图、客观校验）。调用前必读对应工具卡。 | [tools/index.md](references/tools/index.md) |
 
