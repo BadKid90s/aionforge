@@ -559,3 +559,36 @@ def test_infer_color_label_builtin_factory_colors() -> None:
     # 既有英文色名映射保持不变
     assert pdd_prepare._infer_color_label("tee-white") == "白色"
     assert pdd_prepare._infer_color_label("long-black") == "黑色"
+
+
+REAL_DETAIL_ASSETS = Path(pdd_prepare.__file__).resolve().parent.parent / "assets" / "detail"
+
+
+def test_bundled_builtin_detail_assets_are_discoverable() -> None:
+    short_images = pdd_prepare._collect_common_detail_images(REAL_DETAIL_ASSETS, "短袖")
+    long_images = pdd_prepare._collect_common_detail_images(REAL_DETAIL_ASSETS, "长袖")
+
+    assert [p.name for p in short_images] == [f"{i:02d}.png" for i in range(1, 7)]
+    assert [p.name for p in long_images] == [f"{i:02d}.jpg" for i in range(1, 7)]
+    assert all(p.is_file() for p in short_images + long_images)
+
+
+def test_prepare_uses_bundled_detail_assets_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 覆盖 autouse 隔离夹具，改为指向真实内置通用详情图。
+    monkeypatch.setattr(pdd_prepare, "DEFAULT_DETAIL_ASSETS_DIR", REAL_DETAIL_ASSETS)
+
+    ws = tmp_path / "bundled"
+    _make_img(ws / "bg_white" / "short-白.png", (1000, 1000), (255, 255, 255))
+    _make_img(ws / "main" / "short-白-hero.png", (1000, 1000), (200, 180, 170))
+    (ws / "meta.json").write_text(
+        json.dumps({"product_name": "短袖T恤", "pdd_profile": "短袖"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    assert pdd_prepare.main(["prepare", str(ws), "--detail-mode", "common"]) == 0
+    listing = json.loads((ws / "pdd_ready" / "pdd_listing.json").read_text(encoding="utf-8"))
+    assert listing["detail_mode"] == "common"
+    assert len(listing["detail_images"]) == 6
+    assert all(Path(p).is_file() for p in listing["detail_images"])
