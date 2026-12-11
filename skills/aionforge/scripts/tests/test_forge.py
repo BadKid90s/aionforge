@@ -31,9 +31,8 @@ def test_discover_catalog_reads_builtin_styles() -> None:
     result = forge.discover_catalog(ASSET_FACTORY)
     styles = {item["id"]: item for item in result["styles"]}
     assert set(styles) >= {"short", "long"}
-    assert styles["short"]["pdd_profile"] == "短袖"
+    assert "pdd_profile" not in styles["short"]
     assert {c["color"] for c in styles["short"]["colors"]} == {"白", "黑", "白灰", "浅灰"}
-    assert styles["long"]["pdd_profile"] == "长袖"
     assert {c["color"] for c in styles["long"]["colors"]} == {
         "白",
         "黑",

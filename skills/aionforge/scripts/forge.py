@@ -251,7 +251,6 @@ def discover_catalog(
                 {
                     "id": str(meta.get("id") or style_dir.name),
                     "name": str(meta.get("name") or style_dir.name),
-                    "pdd_profile": str(meta.get("pdd_profile") or ("长袖" if "long" in style_dir.name else "短袖")),
                     "cut": str(meta.get("cut") or ""),
                     "colors": colors,
                 }

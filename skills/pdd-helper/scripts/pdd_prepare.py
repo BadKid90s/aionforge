@@ -29,6 +29,17 @@ DEFAULT_DETAIL_ASSETS_DIR = (
 )
 DETAIL_MODES = ("both", "common", "main")
 
+# 配置用英文结构 key（profiles / attributes / name / value）；属性名直接写在 name 里，
+# 不需要映射表。profile 的英文别名在这里归一到内部中文名，旧版中文 key 继续可用。
+PROFILE_CONFIG_KEYS: dict[str, str] = {
+    "long": "长袖",
+    "short": "短袖",
+    "long_sleeve": "长袖",
+    "short_sleeve": "短袖",
+    "长袖": "长袖",
+    "短袖": "短袖",
+}
+
 PROHIBITED_WORDS = [
     "第一",
     "唯一",
@@ -188,16 +199,66 @@ def _discover_categories(target: Path) -> dict[str, list[Path]]:
     return {}
 
 
+def _attribute_objects_to_dict(value: object) -> dict[str, str]:
+    """把 ``[{"name": "...", "value": "..."}]`` 转成内部 dict；同时兼容旧版 dict。"""
+    if isinstance(value, dict):
+        return {str(k): str(v) for k, v in value.items()}
+    result: dict[str, str] = {}
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict) and item.get("name"):
+                result[str(item["name"])] = str(item.get("value") or "")
+    return result
+
+
+def _normalize_config_block(block: object) -> object:
+    """把属性对象数组归一成内部 dict（兼容旧版属性 dict）。"""
+    if not isinstance(block, dict):
+        return block
+    normalized = dict(block)
+    if "attributes" in block:
+        normalized["attributes"] = _attribute_objects_to_dict(block["attributes"])
+    return normalized
+
+
+def _load_config_json(path: Path) -> dict[str, object]:
+    """读取统一配置 JSON，把属性对象数组与 profiles / 热搜词库的英文 key 归一化。"""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+
+    normalized = dict(raw)
+    if "attributes" in raw:
+        normalized["attributes"] = _attribute_objects_to_dict(raw["attributes"])
+    if isinstance(raw.get("default"), dict):
+        normalized["default"] = _normalize_config_block(raw["default"])
+    profiles = raw.get("profiles")
+    if isinstance(profiles, dict):
+        normalized["profiles"] = {
+            PROFILE_CONFIG_KEYS.get(str(k).strip().lower(), str(k)): _normalize_config_block(v)
+            for k, v in profiles.items()
+        }
+    hot = raw.get("title_hot_keywords")
+    if isinstance(hot, dict):
+        hot_norm = dict(hot)
+        for key in list(hot_norm):
+            canonical = PROFILE_CONFIG_KEYS.get(str(key).strip().lower())
+            if canonical and canonical != key:
+                hot_norm[canonical] = hot_norm.pop(key)
+        normalized["title_hot_keywords"] = hot_norm
+    return normalized
+
+
 def _load_default_detail_mode(config_path: Path) -> str:
     """读取 detail_mode（自定义配置优先，回退 default-config.json），默认 both。"""
     for path in (config_path, DEFAULT_CONFIG_FILE):
         if not path.is_file():
             continue
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if isinstance(raw, dict):
+        raw = _load_config_json(path)
+        if raw:
             mode = str(raw.get("detail_mode") or "").strip().lower()
             if mode in DETAIL_MODES:
                 return mode
@@ -383,11 +444,8 @@ def _load_pricing_file(path: Path, profile: str) -> dict[str, object]:
     empty: dict[str, object] = {"group_price": None, "single_price": None, "stock": 100}
     if not path.is_file():
         return empty
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return empty
-    if not isinstance(raw, dict):
+    raw = _load_config_json(path)
+    if not raw:
         return empty
 
     block: dict[str, object] = {}
@@ -408,11 +466,8 @@ def _load_templates_file(path: Path, profile: str | None = None) -> dict[str, st
     """读取尺码模板与运费模板配置，支持按长袖/短袖 profiles 分开配置及旧版平铺格式。"""
     if not path.is_file():
         return {"size_template": "", "shipping_template": ""}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {"size_template": "", "shipping_template": ""}
-    if not isinstance(raw, dict):
+    raw = _load_config_json(path)
+    if not raw:
         return {"size_template": "", "shipping_template": ""}
 
     block: dict[str, object] = {}
@@ -438,6 +493,11 @@ def _normalize_profile_name(profile: str | None, product_name: str, facts: dict[
         if low in {"long", "long_sleeve", "长袖"}:
             return "长袖"
         return profile.strip()
+    style = str(facts.get("style") or "").strip().lower()
+    if style in {"short", "short_sleeve", "短袖"}:
+        return "短袖"
+    if style in {"long", "long_sleeve", "长袖"}:
+        return "长袖"
     meta_profile = str(facts.get("pdd_profile") or "").strip()
     if meta_profile:
         low = meta_profile.lower()
@@ -459,11 +519,8 @@ def _load_attributes_file(
     """从 JSON 属性文件读取默认属性、袖型模板（短袖/长袖）及对应类目属性。"""
     if not path.is_file():
         return {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    if not isinstance(raw, dict):
+    raw = _load_config_json(path)
+    if not raw:
         return {}
 
     merged: dict[str, str] = {}
@@ -972,10 +1029,7 @@ def _load_title_hot_keywords(config_file: Path | None = None) -> dict[str, objec
     """从统一配置文件（如 default-config.json）加载拼多多女装 T 恤热搜词库。"""
     for path in (config_file, DEFAULT_CONFIG_FILE):
         if path and path.exists():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                continue
+            data = _load_config_json(path)
             hot_kw = data.get("title_hot_keywords")
             if isinstance(hot_kw, dict):
                 return hot_kw

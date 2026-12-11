@@ -82,16 +82,36 @@ def test_pick_existing_mms_target(monkeypatch: Any) -> None:
     assert target["webSocketDebuggerUrl"] == "ws://2"
 
 
-def test_cross_platform_chrome_hints(monkeypatch: Any) -> None:
-    monkeypatch.setattr(pdd_cdp_publish, "find_browser_executable", lambda _plat=None: None)
-    win_hint = pdd_cdp_publish.chrome_launch_hint(9222, platform="win32")
-    linux_hint = pdd_cdp_publish.chrome_launch_hint(9222, platform="linux")
-    mac_hint = pdd_cdp_publish.chrome_launch_hint(9222, platform="darwin")
+def test_running_browser_discovery_from_process_list(monkeypatch: Any) -> None:
+    """从运行环境进程列表识别浏览器，提取 CDP 端口与 profile。"""
+    import json as json_mod
 
-    assert "chrome.exe" in win_hint
-    assert "--remote-debugging-port=9222" in win_hint
-    assert "google-chrome" in linux_hint
-    assert "Google Chrome" in mac_hint
+    rows = [
+        {
+            "ProcessId": 123,
+            "Name": "chrome.exe",
+            "ExecutablePath": r"C://chrome.exe",
+            "CommandLine": r"C://chrome.exe --remote-debugging-port=9222 --user-data-dir=C://profile about:blank",
+        },
+        {
+            "ProcessId": 456,
+            "Name": "chrome.exe",
+            "ExecutablePath": r"C://chrome.exe",
+            "CommandLine": r"C://chrome.exe --type=renderer --remote-debugging-port=9222",
+        },
+    ]
+
+    def fake_run(*args, **kwargs):
+        import subprocess as sp
+
+        return sp.CompletedProcess(args, 0, stdout=json_mod.dumps(rows), stderr="")
+
+    monkeypatch.setattr(pdd_cdp_publish.subprocess, "run", fake_run)
+    browsers = pdd_cdp_publish.list_running_browsers(platform="win32")
+    assert len(browsers) == 1
+    assert browsers[0]["label"] == "Chrome"
+    assert browsers[0]["cdp_port"] == 9222
+    assert browsers[0]["profile"] == r"C://profile"
 
 
 def test_fill_attributes_via_cdp() -> None:
@@ -217,20 +237,41 @@ def test_upload_detail_images_filters_and_caps_to_20(tmp_path: Path) -> None:
 
         async def call(self, method: str, params: dict[str, object] | None = None):
             calls.append((method, params or {}))
-            if method == "DOM.getDocument":
-                return {"root": {"nodeId": 1}}
-            if method == "DOM.querySelector":
-                return {"nodeId": 42}
             return {}
+
+        async def set_file_input(self, selector: str, paths: list[str]):
+            calls.append(("DOM.setFileInputFiles", {"selector": selector, "files": paths}))
+            return True
 
     res = asyncio.run(pdd_cdp_publish._upload_detail_images(FakeCDP(), files))
     assert res["total"] == 20
     assert res["uploaded"] == 20
     set_calls = [p for m, p in calls if m == "DOM.setFileInputFiles"]
     assert len(set_calls) == 1
-    assert set_calls[0]["nodeId"] == 42
+    assert set_calls[0]["selector"] == 'input[data-pdd-detail-upload="1"]'
     payload_files = set_calls[0]["files"]
     assert isinstance(payload_files, list)
     assert len(payload_files) == 20
     assert str(missing.resolve()) not in payload_files
     assert len([p for p in payload_files if Path(p).is_file()]) == 20
+
+
+def test_browser_launch_hint_is_browser_agnostic(monkeypatch) -> None:
+    hint = pdd_cdp_publish.browser_launch_hint(9222, platform="win32")
+    assert "--remote-debugging-port=9222" in hint
+    assert "Ego" in hint
+    assert "profile" in hint
+
+
+def test_ego_cdp_client_reads_marker_from_stderr(monkeypatch) -> None:
+    """ego-browser 把 console.log 输出到 stderr，解析不能只看 stdout。"""
+    import subprocess as sp
+
+    def fake_run(*args, **kwargs):
+        payload = pdd_cdp_publish.EgoCdpClient.RESULT_MARKER + '"https://mms.pinduoduo.com"'
+        return sp.CompletedProcess(args, 0, stdout="", stderr=payload + "\n")
+
+    monkeypatch.setattr(pdd_cdp_publish.subprocess, "run", fake_run)
+    monkeypatch.setattr(pdd_cdp_publish, "find_ego_browser_cli", lambda: "ego-browser")
+    client = pdd_cdp_publish.EgoCdpClient()
+    assert client._run_script("page.evaluate('location.href')") == "https://mms.pinduoduo.com"

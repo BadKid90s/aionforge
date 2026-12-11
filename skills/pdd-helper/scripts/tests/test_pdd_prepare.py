@@ -278,6 +278,53 @@ def test_short_and_long_sleeve_profiles(tmp_path: Path) -> None:
     assert attrs_long["重要衣长"] == "中长款"
 
 
+def test_english_key_config_normalizes_to_chinese_attributes(tmp_path: Path) -> None:
+    """英文 key 是配置格式；输出给拼多多后台的属性名仍是中文。"""
+    ws = tmp_path / "tee_ws"
+    _make_img(ws / "main" / "hero.png", (800, 800), (200, 180, 170))
+
+    cfg = {
+        "detail_mode": "main",
+        "profiles": {
+            "long": {
+                "size_template": "长袖T恤",
+                "shipping_template": "T恤包邮",
+                "group_price": 31.5,
+                "single_price": 36.5,
+                "stock": 66,
+                "attributes": [
+                    {"name": "品牌", "value": "对象配置品牌"},
+                    {"name": "重要袖长", "value": "长袖"},
+                    {"name": "重要上市时节", "value": "2026冬季"},
+                ],
+            }
+        },
+        "title_hot_keywords": {
+            "themes": {"general": {"style": ["韩版"], "selling_points": ["百搭"]}},
+            "long": {"tail": ["打底衫"]},
+        },
+    }
+    cfg_path = tmp_path / "object-config.json"
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+    parser = pdd_prepare.build_parser()
+    out = tmp_path / "out_en"
+    args = parser.parse_args(
+        ["prepare", str(ws), "--out", str(out), "--profile", "长袖", "--config-file", str(cfg_path)]
+    )
+    assert args.func(args) == 0
+
+    attrs = json.loads((out / "pdd_attributes.json").read_text(encoding="utf-8"))
+    assert attrs["品牌"] == "对象配置品牌"
+    assert attrs["重要袖长"] == "长袖"
+    assert attrs["重要上市时节"] == "2026冬季"
+
+    listing = json.loads((out / "pdd_listing.json").read_text(encoding="utf-8"))
+    assert listing["group_price"] == 31.5
+    assert listing["stock"] == 66
+    assert "2026冬季" in listing["title"]
+
+
 def test_check_white_bg_fail(tmp_path: Path) -> None:
     ws = tmp_path / "bad_ws"
     _make_img(ws / "bg_white" / "grey.png", (800, 800), (180, 180, 180))

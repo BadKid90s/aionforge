@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,68 +28,143 @@ DEFAULT_CDP_HTTP = "http://127.0.0.1:9222"
 MMS_GOODS_ADD_URL = "https://mms.pinduoduo.com/goods/category?msfrom=mms_sidenav"
 
 
-def find_browser_executable(platform: str | None = None) -> str | None:
-    """跨平台查找 Chrome / Chromium / Edge 可执行文件路径。"""
+BROWSER_PROCESS_NAMES = {
+    "chrome.exe": "Chrome",
+    "chrome": "Chrome",
+    "msedge.exe": "Edge",
+    "msedge": "Edge",
+    "chromium.exe": "Chromium",
+    "chromium": "Chromium",
+    "chromium-browser": "Chromium",
+    "brave.exe": "Brave",
+    "brave-browser": "Brave",
+    "vivaldi.exe": "Vivaldi",
+    "vivaldi": "Vivaldi",
+    "ego.exe": "Ego(lite)",
+    "ego": "Ego(lite)",
+}
+
+
+def list_running_browsers(platform: str | None = None) -> list[dict[str, Any]]:
+    """查询运行环境中正在运行的浏览器进程，而不是扫描安装路径。
+
+    返回每个浏览器主进程（无 ``--type=`` 的子进程）：exe、命令行、CDP 端口、profile 目录。
+    不启动任何新浏览器、不要求它已带调试端口；是否已带端口由 ``cdp_port`` 指明。
+    """
     plat = platform or sys.platform
     if plat.startswith("win"):
-        candidates = [
-            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files"))
-            / "Google/Chrome/Application/chrome.exe",
-            Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"))
-            / "Google/Chrome/Application/chrome.exe",
-            Path(os.environ.get("LOCALAPPDATA", ""))
-            / "Google/Chrome/Application/chrome.exe",
-            Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"))
-            / "Microsoft/Edge/Application/msedge.exe",
+        ps = (
+            "Get-CimInstance Win32_Process | "
+            "Select-Object ProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress"
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=25,
+            check=False,
+        )
+        raw = proc.stdout.strip() or "[]"
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            parsed = [parsed]
+        rows = [
+            {
+                "pid": str(r.get("ProcessId") or ""),
+                "name": str(r.get("Name") or ""),
+                "exe": str(r.get("ExecutablePath") or ""),
+                "cmd": str(r.get("CommandLine") or ""),
+            }
+            for r in parsed
+            if isinstance(r, dict)
         ]
-        for path in candidates:
-            if path.is_file():
-                return str(path)
-        for name in ("chrome", "msedge"):
-            found = shutil.which(name)
-            if found:
-                return found
-        return None
+    else:
+        proc = subprocess.run(
+            ["ps", "-ax", "-o", "pid=,comm=,args="],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=25,
+            check=False,
+        )
+        rows = []
+        for line in (proc.stdout or "").splitlines():
+            parts = line.strip().split(None, 2)
+            if len(parts) < 2:
+                continue
+            rows.append({"pid": parts[0], "name": parts[1], "exe": parts[1], "cmd": parts[2] if len(parts) > 2 else ""})
 
-    if plat == "darwin":
-        mac_candidates = [
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ]
-        for path in mac_candidates:
-            if Path(path).is_file():
-                return path
-        return None
+    browsers: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in rows:
+        base = Path(str(row["name"])).name.lower()
+        label = BROWSER_PROCESS_NAMES.get(base)
+        if not label:
+            continue
+        cmd = row["cmd"] or ""
+        if "--type=" in cmd:  # skip renderer / gpu / network subprocesses
+            continue
+        port_m = re.search(r"--remote-debugging-port[=\s]+(\d+)", cmd)
+        profile_m = re.search(
+            r'--user-data-dir[=\s]+"([^"]+)"|--user-data-dir[=\s]+(\S+)', cmd
+        )
+        profile = (profile_m.group(1) or profile_m.group(2)) if profile_m else None
+        exe = row["exe"] or row["name"]
+        key = f"{label}:{exe}:{profile or ''}"
+        if key in seen:
+            continue
+        seen.add(key)
+        browsers.append(
+            {
+                "pid": row["pid"],
+                "label": label,
+                "exe": exe,
+                "profile": profile,
+                "cdp_port": int(port_m.group(1)) if port_m else None,
+                "cmd": cmd[:240],
+            }
+        )
+    return browsers
 
-    for name in (
-        "google-chrome",
-        "google-chrome-stable",
-        "chromium",
-        "chromium-browser",
-        "microsoft-edge",
-    ):
-        found = shutil.which(name)
-        if found:
-            return found
-    return None
+
+def pick_running_browser_cdp(
+    port: int | None = None, platform: str | None = None
+) -> tuple[str | None, dict[str, Any] | None, list[dict[str, Any]]]:
+    """从运行中的浏览器里挑一个带可用 CDP 端口的实例。
+
+    返回 ``(cdp_http, browser, all_browsers)``。优先用 ``port`` 指定的端口，其次默认 9222。
+    """
+    browsers = list_running_browsers(platform)
+    preferred = [port] if port else [9222]
+    preferred += [b["cdp_port"] for b in browsers if b.get("cdp_port") and b["cdp_port"] not in preferred]
+    for want in preferred:
+        for b in browsers:
+            if b.get("cdp_port") != want:
+                continue
+            cdp_http = f"http://127.0.0.1:{want}"
+            try:
+                discover_targets(cdp_http)
+                return cdp_http, b, browsers
+            except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):
+                continue
+    return None, None, browsers
+
+
+def browser_launch_hint(port: int = 9222, platform: str | None = None) -> str:
+    """提示：给已运行的浏览器补开 CDP 端口需要手动带参重启，或用 ego 后端。"""
+    return (
+        f"当前没有带 CDP 端口的运行中浏览器。请关闭并用原有 profile（保留登录）重启浏览器，"
+        f"加上 --remote-debugging-port={port}；"
+        f"或在命令里加 --backend ego 直接复用已登录的 Egolite。"
+    )
 
 
 def chrome_launch_hint(port: int = 9222, platform: str | None = None) -> str:
-    """返回对应操作系统的 CDP 调试浏览器启动命令。"""
-    plat = platform or sys.platform
-    profile_dir = Path(tempfile.gettempdir()) / "pdd-chrome-profile"
-    if plat.startswith("win"):
-        exe = find_browser_executable(plat) or r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-        return f'"{exe}" --remote-debugging-port={port} --user-data-dir="{profile_dir}"'
-    if plat == "darwin":
-        exe = (
-            find_browser_executable(plat)
-            or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-        )
-        return f'"{exe}" --remote-debugging-port={port} --user-data-dir="{profile_dir}"'
-    exe = find_browser_executable(plat) or "google-chrome"
-    return f'{exe} --remote-debugging-port={port} --user-data-dir="{profile_dir}"'
+    """兼容旧调用名。"""
+    return browser_launch_hint(port, platform)
 
 
 def _http_json(url: str, method: str = "GET") -> Any:
@@ -146,7 +222,7 @@ class CDPClient:
             import websockets
         except ImportError as exc:
             raise RuntimeError(
-                "未安装 websockets，请使用 `uv run --with websockets python ...` 运行"
+                "未安装 websockets，请先执行 `pip install websockets` 再运行"
             ) from exc
         self._ws = await websockets.connect(self.ws_url, max_size=32 * 1024 * 1024)
         await self.call("Page.enable")
@@ -199,6 +275,95 @@ class CDPClient:
         return True
 
 
+def find_ego_browser_cli() -> str | None:
+    """查找 ego-browser 命令行入口（用于复用已登录的 Egolite 浏览器）。"""
+    found = shutil.which("ego-browser")
+    if found:
+        return found
+    if sys.platform.startswith("win"):
+        roots = [
+            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Citro Labs/ego lite/Application",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Citro Labs/ego lite/Application",
+        ]
+    elif sys.platform == "darwin":
+        roots = [Path("/Applications/ego lite.app/Contents/MacOS")]
+    else:
+        roots = [Path("/opt/ego-lite"), Path.home() / ".local/share/ego-lite"]
+    for root in roots:
+        candidates = [root / "ego-browser.exe", root / "ego-browser"]
+        candidates.extend(sorted(root.glob("*/ego-browser.exe"), reverse=True))
+        candidates.extend(sorted(root.glob("*/ego-browser"), reverse=True))
+        for path in candidates:
+            if path.is_file():
+                return str(path)
+    return None
+
+
+class EgoCdpClient:
+    """复用已登录的 Egolite 页面，通过页面级 CDP 通道执行与 CDPClient 相同的操作。
+
+    Egolite 运行时不开放标准 ``9222`` HTTP 端口，但 ``page.cdp()`` 能转发 CDP 命令；
+    这里把每次 call/eval 转成一次 ego-browser 脚本调用，接口与 CDPClient 保持一致。
+    """
+
+    RESULT_MARKER = "__AIONFORGE_EGO_RESULT__"
+
+    def __init__(self, space_name: str = "pdd-ego-cdp", page_label: str = "p1") -> None:
+        self.space_name = space_name
+        self.page_label = page_label
+
+    async def __aenter__(self) -> Self:
+        if not find_ego_browser_cli():
+            raise RuntimeError(
+                "未找到 ego-browser 命令：请安装 Egolite，或改用默认 CDP 后端"
+            )
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+    def _run_script(self, body: str) -> Any:
+        cli = find_ego_browser_cli()
+        script = (
+            f"const task = await taskSpace({json.dumps(self.space_name)});\n"
+            f"const page = task.page({json.dumps(self.page_label)});\n"
+            f"const result = await {body};\n"
+            f"console.log({json.dumps(self.RESULT_MARKER)} + JSON.stringify(result ?? null));\n"
+        )
+        proc = subprocess.run(
+            [str(cli), "nodejs"],
+            input=script,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=180,
+            check=False,
+        )
+        # ego-browser 把 console.log 输出到 stderr，这里两个流都扫一遍
+        for line in ((proc.stdout or "") + "\n" + (proc.stderr or "")).splitlines():
+            if line.startswith(self.RESULT_MARKER):
+                return json.loads(line[len(self.RESULT_MARKER) :])
+        detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-800:]
+        raise RuntimeError(f"Ego CDP 调用失败 (exit {proc.returncode}): {detail}")
+
+    async def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        result = self._run_script(
+            f"page.cdp({json.dumps(method)}, {json.dumps(params or {})})"
+        )
+        return result if isinstance(result, dict) else {}
+
+    async def eval_js(self, expression: str) -> Any:
+        return self._run_script(f"page.evaluate({json.dumps(expression)})")
+
+    async def set_file_input(self, selector: str, files: list[str]) -> bool:
+        # 每次调用是独立 CDP 会话，DOM nodeId 不跨会话有效；直接用页面级 setInputFiles。
+        body = (
+            f"page.setInputFiles({json.dumps(selector)}, {json.dumps(files)}).then(() => true)"
+        )
+        return bool(self._run_script(body))
+
+
 async def _wait_until_logged_in(cdp: CDPClient, timeout_sec: int = 180) -> bool:
     deadline = asyncio.get_running_loop().time() + timeout_sec
     notified = False
@@ -234,7 +399,7 @@ async def _upload_auxiliary_images(
         if not img_path or not Path(img_path).is_file():
             continue
         marked = await cdp.eval_js(
-            f"""(() => {{
+            f"""(async () => {{
                 document.querySelectorAll('input[data-pdd-aux-upload]')
                     .forEach(el => el.removeAttribute('data-pdd-aux-upload'));
                 const labelText = {json.dumps(label)};
@@ -243,14 +408,45 @@ async def _upload_auxiliary_images(
                         .find(el => (el.innerText || '').includes('商品辅助图'));
                 if (!group) return false;
                 group.scrollIntoView({{ block: 'center' }});
-                const labels = Array.from(group.querySelectorAll('span, label, div'))
+                const near = Array.from(group.querySelectorAll('span, label, div'))
                     .filter(el => (el.innerText || '').trim() === labelText);
-                for (const lbl of labels) {{
+                // 页面版本不同：辅助图区可能没有 .activity-materials-pic 或「商品辅助图」标题，
+                // 回退到全页按「白底图 / 长图」文字定位最近的单一文件输入框。
+                const all = Array.from(document.querySelectorAll('span, label, div'))
+                    .filter(el => el.children.length === 0 && (el.innerText || '').trim() === labelText);
+                for (const lbl of [...near, ...all]) {{
                     let box = lbl.parentElement;
-                    for (let d = 0; d < 4 && box && box !== group; d++, box = box.parentElement) {{
-                        const files = box.querySelectorAll('input[type="file"]');
+                    const stop = group && group.contains(lbl) ? group : document.body;
+                    for (let d = 0; d < 6 && box && box !== stop; d++, box = box.parentElement) {{
+                        const files = Array.from(box.querySelectorAll('input[type="file"]'))
+                            .filter(inp => (inp.accept || '').includes('image'));
                         if (files.length === 1) {{
                             files[0].setAttribute('data-pdd-aux-upload', {json.dumps(key)});
+                            return true;
+                        }}
+                    }}
+                }}
+                // 新版页面：辅助图区没有直接的文件输入，需点「更换」→ 弹窗「本地上传」
+                const wrapper = Array.from(document.querySelectorAll('[class*="goods-basic-materials-pic-wrapper"]'))
+                    .find(el => (el.innerText || '').includes(labelText));
+                if (wrapper) {{
+                    const change = Array.from(wrapper.querySelectorAll('*'))
+                        .find(el => el.children.length === 0 && (el.innerText || '').trim() === '更换');
+                    if (change) {{
+                        change.click();
+                        await new Promise(r => setTimeout(r, 700));
+                        const local = Array.from(document.querySelectorAll('*'))
+                            .find(el => el.children.length === 0 && (el.innerText || '').trim() === '本地上传'
+                                && el.getBoundingClientRect().height > 0);
+                        if (local) {{
+                            local.click();
+                            await new Promise(r => setTimeout(r, 600));
+                        }}
+                        const visible = Array.from(document.querySelectorAll('input[type="file"]'))
+                            .filter(inp => (inp.accept || '').includes('image')
+                                && inp.getBoundingClientRect().height > 0);
+                        if (visible.length) {{
+                            visible[visible.length - 1].setAttribute('data-pdd-aux-upload', {json.dumps(key)});
                             return true;
                         }}
                     }}
@@ -260,21 +456,9 @@ async def _upload_auxiliary_images(
         )
         if not marked:
             continue
-        doc = await cdp.call("DOM.getDocument", {"depth": -1})
-        root_id = doc["root"]["nodeId"]
-        qres = await cdp.call(
-            "DOM.querySelector",
-            {
-                "nodeId": root_id,
-                "selector": f'input[data-pdd-aux-upload="{key}"]',
-            },
-        )
-        node_id = qres.get("nodeId", 0)
-        if node_id:
-            await cdp.call(
-                "DOM.setFileInputFiles",
-                {"nodeId": node_id, "files": [str(Path(img_path).resolve())]},
-            )
+        if await cdp.set_file_input(
+            f'input[data-pdd-aux-upload="{key}"]', [str(Path(img_path).resolve())]
+        ):
             status[key] = True
             await asyncio.sleep(0.8)
         await cdp.eval_js(
@@ -322,25 +506,14 @@ async def _upload_detail_images(cdp: CDPClient, detail_images: list[str]) -> dic
             file=sys.stderr,
         )
     else:
-        doc = await cdp.call("DOM.getDocument", {"depth": -1})
-        root_id = doc["root"]["nodeId"]
-        qres = await cdp.call(
-            "DOM.querySelector",
-            {"nodeId": root_id, "selector": 'input[data-pdd-detail-upload="1"]'},
-        )
-        node_id = qres.get("nodeId", 0)
-        if not node_id:
+        if await cdp.set_file_input('input[data-pdd-detail-upload="1"]', valid_files):
+            uploaded = len(valid_files)
+            await asyncio.sleep(min(8.0, 1.5 + 0.35 * uploaded))
+        else:
             print(
                 "警告: 未能定位详情图文件输入框，跳过详情图上传。",
                 file=sys.stderr,
             )
-        else:
-            await cdp.call(
-                "DOM.setFileInputFiles",
-                {"nodeId": node_id, "files": valid_files},
-            )
-            uploaded = len(valid_files)
-            await asyncio.sleep(min(8.0, 1.5 + 0.35 * uploaded))
         await cdp.eval_js(
             "document.querySelectorAll('input[data-pdd-detail-upload]')"
             ".forEach(el => el.removeAttribute('data-pdd-detail-upload'))"
@@ -353,9 +526,15 @@ async def _fill_attributes(cdp: CDPClient, attributes: dict[str, str]) -> dict[s
     if not attributes:
         return {"filled": [], "skipped": []}
 
-    result = await cdp.eval_js(
+    filled_all: list[str] = []
+    skipped_all: list[str] = []
+    items = list(attributes.items())
+    # 分批填充：页面 evaluate 有 15s 上限，一次填 16 项会超时
+    for start in range(0, len(items), 4):
+        chunk = dict(items[start : start + 4])
+        result = await cdp.eval_js(
         f"""(async () => {{
-            const attrs = {json.dumps(attributes, ensure_ascii=False)};
+            const attrs = {json.dumps(chunk, ensure_ascii=False)};
             const filled = [];
             const skipped = [];
             const clean = (s) => String(s || '').replace(/[:：*\\s]/g, '');
@@ -364,7 +543,9 @@ async def _fill_attributes(cdp: CDPClient, attributes: dict[str, str]) -> dict[s
                 // 拼多多属性区每行 .property-item 包含左右两列，必须定位到包含单个控件的列容器
                 const scope = document.querySelector('.propertys-area, .goods-propertys, .goods-property')
                     || document;
-                const labels = Array.from(scope.querySelectorAll('.be-form-item-label, label, span'));
+                const labels = Array.from(scope.querySelectorAll('.be-form-item-label, label, span'))
+                    // 顶部汇总区也写着「成分含量 ...」，必须排除，否则会命中非表单节点
+                    .filter(el => !el.closest('[class*="local-property-tip"]'));
                 const matchLabel = labels.find(el => clean(el.textContent) === key)
                     || labels.find(el => clean(el.textContent).endsWith(key))
                     || labels.find(el => {{
@@ -507,13 +688,13 @@ async def _fill_attributes(cdp: CDPClient, attributes: dict[str, str]) -> dict[s
             }}
             return {{ filled, skipped }};
         }})()"""
-    )
-    if isinstance(result, dict):
-        return {
-            "filled": list(result.get("filled", [])),
-            "skipped": list(result.get("skipped", [])),
-        }
-    return {"filled": [], "skipped": list(attributes.keys())}
+        )
+        if isinstance(result, dict):
+            filled_all.extend(str(x) for x in result.get("filled", []))
+            skipped_all.extend(str(x) for x in result.get("skipped", []))
+        else:
+            skipped_all.extend(str(k) for k in chunk)
+    return {"filled": filled_all, "skipped": skipped_all}
 
 
 async def _fetch_page_templates(cdp: CDPClient) -> dict[str, list[str]]:
@@ -781,21 +962,9 @@ async def _fill_sku_colors_and_images(
         await asyncio.sleep(0.35)
 
         if img_path and Path(img_path).is_file() and row_state.get("hasFileInput"):
-            doc = await cdp.call("DOM.getDocument", {"depth": -1})
-            root_id = doc["root"]["nodeId"]
-            qres = await cdp.call(
-                "DOM.querySelector",
-                {
-                    "nodeId": root_id,
-                    "selector": 'input[data-pdd-sku-upload="1"]',
-                },
-            )
-            node_id = qres.get("nodeId", 0)
-            if node_id:
-                await cdp.call(
-                    "DOM.setFileInputFiles",
-                    {"nodeId": node_id, "files": [str(Path(img_path).resolve())]},
-                )
+            if await cdp.set_file_input(
+                'input[data-pdd-sku-upload="1"]', [str(Path(img_path).resolve())]
+            ):
                 uploaded.append(color)
                 await asyncio.sleep(0.5)
             await cdp.eval_js(
@@ -814,16 +983,7 @@ async def _batch_set_sku_prices(
     """点击并填写 SKU 批量设置（库存、拼单价、单买价）。"""
     ok = await cdp.eval_js(
         f"""(async () => {{
-            const skuBox = document.querySelector('.goods-spec-sku-v2, .goods-spec-sku-body');
-            if (!skuBox) return false;
-            const batchBtn = Array.from(skuBox.querySelectorAll('button'))
-                .find(el => (el.innerText || '').trim() === '批量设置');
-            if (!batchBtn) return false;
-            batchBtn.scrollIntoView({{ block: 'center' }});
-            batchBtn.click();
-            await new Promise(r => setTimeout(r, 350));
-
-            const setVal = (inp, val) => {{
+            const setValue = (inp, val) => {{
                 if (!inp) return false;
                 const proto = Object.getOwnPropertyDescriptor(
                     window.HTMLInputElement.prototype, 'value'
@@ -831,36 +991,70 @@ async def _batch_set_sku_prices(
                 proto?.set?.call(inp, String(val));
                 inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
                 inp.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                inp.blur();
                 return true;
             }};
 
-            // 兼容弹窗或行内批量输入区域
-            const scope = document.querySelector('.MDL_container_5-194-0, [role="dialog"], .be-modal')
-                || skuBox;
-            const allInputs = Array.from(scope.querySelectorAll('input[type="text"], input[type="number"], input:not([type])'))
-                .filter(el => el.getBoundingClientRect().height > 0);
-            const findByLabel = (needle) => {{
-                const hit = allInputs.find(el => (el.placeholder || '').includes(needle));
-                if (hit) return hit;
-                const lbl = Array.from(scope.querySelectorAll('span, label, th, div'))
-                    .find(el => (el.innerText || '').includes(needle) && el.querySelector('input'));
-                return lbl?.querySelector('input') || null;
-            }};
-
-            const stockInp = findByLabel('库存');
-            const groupInp = findByLabel('拼单价');
-            const singleInp = findByLabel('单买价');
-            const gOk = setVal(groupInp, {json.dumps(str(group_price))});
-            const sOk = setVal(singleInp, {json.dumps(str(single_price))});
-            if (stockInp) setVal(stockInp, {json.dumps(str(stock))});
-
-            const confirmBtn = Array.from(scope.querySelectorAll('button'))
-                .find(el => ['确定', '确认', '应用', '批量设置'].includes((el.innerText || '').trim()));
-            if (confirmBtn) {{
-                confirmBtn.click();
-                await new Promise(r => setTimeout(r, 250));
+            const header = Array.from(document.querySelectorAll('th, span, label, div'))
+                .find(el => el.children.length === 0 && (el.innerText || '').includes('拼单价'));
+            if (!header) return false;
+            let table = header;
+            while (table && table !== document.body
+                && table.querySelectorAll('input[placeholder="请输入"]').length < 4) {{
+                table = table.parentElement;
             }}
-            return Boolean(gOk && sOk);
+            if (!table || table === document.body) return false;
+
+            // 优先尝试「批量设置」弹窗；新版页面点击后可能没有输入项，此时走逐行填写。
+            const batchBtn = Array.from(document.querySelectorAll('button, a, span, div'))
+                .filter(el => el.children.length === 0 && (el.innerText || '').trim() === '批量设置')
+                .pop();
+            if (batchBtn) {{
+                batchBtn.click();
+                await new Promise(r => setTimeout(r, 350));
+                const scope = document.querySelector('.MDL_container_5-194-0, [role="dialog"], .be-modal')
+                    || table.parentElement;
+                const modalInputs = Array.from(scope.querySelectorAll('input'))
+                    .filter(el => el.getBoundingClientRect().height > 0
+                        && el !== batchBtn && !table.contains(el));
+                const findIn = (needle) => {{
+                    const byPlaceholder = modalInputs.find(el => (el.placeholder || '').includes(needle));
+                    if (byPlaceholder) return byPlaceholder;
+                    const lbl = Array.from(scope.querySelectorAll('span, label, th, div'))
+                        .find(el => (el.innerText || '').includes(needle) && el.querySelector('input'));
+                    return lbl?.querySelector('input') || null;
+                }};
+                const g = findIn('拼单价'), s = findIn('单买价'), st = findIn('库存');
+                if (g && s) {{
+                    setValue(g, {json.dumps(str(group_price))});
+                    setValue(s, {json.dumps(str(single_price))});
+                    if (st) setValue(st, {json.dumps(str(stock))});
+                    const confirm = Array.from(scope.querySelectorAll('button'))
+                        .find(el => ['确定', '确认', '应用', '提交'].includes((el.innerText || '').trim()));
+                    if (confirm) {{
+                        confirm.click();
+                        await new Promise(r => setTimeout(r, 350));
+                    }}
+                    return true;
+                }}
+            }}
+            document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', keyCode: 27, bubbles: true }}));
+
+            // 逐行填写：每行 4 个输入框 = 库存 / 拼单价 / 单买价 / 规格编码
+            const inputs = Array.from(table.querySelectorAll('input[placeholder="请输入"]'))
+                .filter(el => el.getBoundingClientRect().height > 0);
+            let rows = 0;
+            for (let i = 0; i + 2 < inputs.length; i += 4) {{
+                // 每次重新查询，避免 React 重渲染导致元素脱离
+                const fresh = Array.from(table.querySelectorAll('input[placeholder="请输入"]'))
+                    .filter(el => el.getBoundingClientRect().height > 0);
+                setValue(fresh[i], {json.dumps(str(stock))});
+                setValue(fresh[i + 1], {json.dumps(str(group_price))});
+                setValue(fresh[i + 2], {json.dumps(str(single_price))});
+                rows++;
+                await new Promise(r => setTimeout(r, 120));
+            }}
+            return rows > 0;
         }})()"""
     )
     return bool(ok)
@@ -874,16 +1068,23 @@ async def _run_cdp_flow(
     dry_run: bool,
     new_tab: bool = False,
     close_tab: bool = True,
+    client: Any | None = None,
 ) -> int:
-    target = (
-        open_new_target(cdp_http, MMS_GOODS_ADD_URL)
-        if new_tab
-        else pick_or_create_mms_target(cdp_http)
-    )
-    ws_url = target["webSocketDebuggerUrl"]
-    print(f"已建立 CDP WebSocket 长连接: {ws_url}")
+    if client is None:
+        target = (
+            open_new_target(cdp_http, MMS_GOODS_ADD_URL)
+            if new_tab
+            else pick_or_create_mms_target(cdp_http)
+        )
+        ws_url = target["webSocketDebuggerUrl"]
+        print(f"已建立 CDP WebSocket 长连接: {ws_url}")
+        context: Any = CDPClient(ws_url)
+    else:
+        target = {"id": None}
+        print("已复用 Egolite 浏览器页面（页面级 CDP，无需 9222 端口）")
+        context = client
 
-    async with CDPClient(ws_url) as cdp:
+    async with context as cdp:
         if new_tab:
             await asyncio.sleep(2.5)
         current_url = await cdp.eval_js("location.href")
@@ -1199,7 +1400,12 @@ def cmd_check_cdp(args: argparse.Namespace) -> int:
         targets = discover_targets(args.cdp_url)
     except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError) as exc:
         print(f"CDP 连接失败 ({args.cdp_url}): {exc}", file=sys.stderr)
-        print(f"请先使用远程调试端口启动浏览器:\n  {chrome_launch_hint()}", file=sys.stderr)
+        browsers = list_running_browsers()
+        print(f"运行环境中发现 {len(browsers)} 个浏览器进程:", file=sys.stderr)
+        for b in browsers:
+            state = f"CDP {b['cdp_port']}" if b.get("cdp_port") else "无 CDP 端口"
+            print(f"  - {b['label']} pid={b['pid']} [{state}] profile={b.get('profile') or '-'}", file=sys.stderr)
+        print(browser_launch_hint(), file=sys.stderr)
         return 1
 
     print(f"CDP 端口可用: {args.cdp_url}，发现 {len(targets)} 个页面标签")
@@ -1209,54 +1415,82 @@ def cmd_check_cdp(args: argparse.Namespace) -> int:
 
 
 def cmd_launch_cdp(args: argparse.Namespace) -> int:
-    cdp_http = f"http://127.0.0.1:{args.port}"
-    try:
-        targets = discover_targets(cdp_http)
-        print(f"CDP 端口已就绪: {cdp_http}（当前 {len(targets)} 个标签页）")
-        return 0
-    except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):
-        pass
+    """查询运行环境中的浏览器：有 CDP 端口就复用；没端口就提示开启；没浏览器就询问用哪个。"""
+    cdp_http, picked, browsers = pick_running_browser_cdp(args.port)
 
-    exe = args.browser or find_browser_executable()
-    if not exe:
+    if args.browser:
+        # 用户已明确指定浏览器（说明前面已询问过并得到答复），此时才启动它
+        return _start_browser_with_cdp(args.browser, args.port)
+
+    print(f"运行环境中发现 {len(browsers)} 个浏览器进程:")
+    for b in browsers:
+        state = f"CDP {b['cdp_port']}" if b.get("cdp_port") else "无 CDP 端口"
+        print(f"  - {b['label']} pid={b['pid']} [{state}] profile={b.get('profile') or '-'}")
+
+    if picked and cdp_http:
+        print(f"已复用运行中的浏览器: {picked['label']} -> {cdp_http}")
+        return 0
+
+    if browsers:
         print(
-            "未自动找到 Chrome / Chromium / Edge，请手动传入 --browser 路径或按以下命令启动:\n"
-            f"  {chrome_launch_hint(args.port)}",
+            f"发现 {len(browsers)} 个运行中的浏览器，但都没有 CDP 调试端口。",
             file=sys.stderr,
         )
+        print(browser_launch_hint(args.port), file=sys.stderr)
         return 1
 
-    profile_dir = Path(args.user_data_dir or Path(tempfile.gettempdir()) / "pdd-chrome-profile")
-    profile_dir.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        exe,
-        f"--remote-debugging-port={args.port}",
-        f"--user-data-dir={profile_dir}",
-        MMS_GOODS_ADD_URL,
-    ]
+    print(
+        "NEEDS_BROWSER_SELECTION: 运行环境里没有正在运行的浏览器。\n"
+        "请询问用户要使用哪个浏览器（Chrome / Edge / Chromium / Brave / Vivaldi / Egolite），\n"
+        "得到答复后用 --browser <可执行文件路径> 再次执行 launch-cdp。",
+        file=sys.stderr,
+    )
+    return 6
+
+
+def _start_browser_with_cdp(exe: str, port: int) -> int:
+    """按用户指定路径启动带 CDP 端口的浏览器（仅在用户已选定浏览器时调用）。"""
+    if not Path(exe).is_file():
+        print(f"错误: 浏览器可执行文件不存在: {exe}", file=sys.stderr)
+        return 1
+    cdp_http = f"http://127.0.0.1:{port}"
+    profile_dir = Path(tempfile.gettempdir()) / f"pdd-cdp-{port}"
     popen_kwargs: dict[str, Any] = {
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
     }
     if sys.platform.startswith("win"):
-        popen_kwargs["creationflags"] = (
-            subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-        )
+        popen_kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         popen_kwargs["start_new_session"] = True
-
-    subprocess.Popen(cmd, **popen_kwargs)
+    subprocess.Popen(
+        [
+            exe,
+            f"--remote-debugging-port={port}",
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            MMS_GOODS_ADD_URL,
+        ],
+        **popen_kwargs,
+    )
     for _ in range(20):
         time.sleep(0.5)
         try:
             discover_targets(cdp_http)
-            print(f"已启动浏览器并开启 CDP 端口: {cdp_http}")
+            print(f"已按用户指定启动浏览器并开启 CDP 端口: {cdp_http}（新 profile 需重新登录）")
             return 0
         except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):
             continue
-
-    print(f"已拉起浏览器进程，但等待 CDP 端口 {cdp_http} 就绪超时。", file=sys.stderr)
+    print(f"已启动浏览器，但等待 CDP 端口 {cdp_http} 就绪超时。", file=sys.stderr)
     return 1
+
+
+def cmd_list_browsers(args: argparse.Namespace) -> int:
+    """列出运行环境中的浏览器及其 CDP 状态（JSON）。"""
+    browsers = list_running_browsers()
+    print(json.dumps(browsers, ensure_ascii=False, indent=2))
+    return 0
 
 
 def cmd_list_templates(args: argparse.Namespace) -> int:
@@ -1359,6 +1593,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 args.dry_run,
                 bool(args.new_tab),
                 not bool(args.keep_tab),
+                EgoCdpClient() if getattr(args, "backend", "cdp") == "ego" else None,
             )
         )
     except (OSError, RuntimeError, ValueError, urllib.error.URLError) as exc:
@@ -1369,21 +1604,28 @@ def cmd_run(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pdd_cdp_publish",
-        description="通过 CDP WebSocket 长连接控制本地 Chrome，执行拼多多上架/草稿保存",
+        description="通过 CDP 控制本地浏览器执行拼多多上架/草稿保存；支持标准 CDP 端口与已登录的 Egolite",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_chk = sub.add_parser("check-cdp", help="检测本地 Chrome CDP 调试端口与页面 WebSocket 目标")
+    p_chk = sub.add_parser("check-cdp", help="检测本地浏览器 CDP 调试端口与页面 WebSocket 目标")
     p_chk.add_argument(
         "--cdp-url", default=DEFAULT_CDP_HTTP, help="CDP HTTP 地址（默认 http://127.0.0.1:9222）"
     )
     p_chk.set_defaults(func=cmd_check_cdp)
 
-    p_launch = sub.add_parser("launch-cdp", help="跨平台启动带 CDP 端口的 Chrome/Edge/Chromium")
-    p_launch.add_argument("--port", type=int, default=9222, help="远程调试端口（默认 9222）")
-    p_launch.add_argument("--browser", help="手动指定浏览器可执行文件路径")
-    p_launch.add_argument("--user-data-dir", help="独立浏览器配置目录")
+    p_launch = sub.add_parser(
+        "launch-cdp", help="查询运行环境中的浏览器，复用其中带 CDP 端口的实例（不启动新浏览器）"
+    )
+    p_launch.add_argument("--port", type=int, default=9222, help="优先复用的 CDP 端口（默认 9222）")
+    p_launch.add_argument(
+        "--browser",
+        help="已询问并确定要使用的浏览器可执行文件路径；指定后才会启动新浏览器",
+    )
     p_launch.set_defaults(func=cmd_launch_cdp)
+
+    p_ls = sub.add_parser("list-browsers", help="列出运行环境中的浏览器、profile 与 CDP 端口（JSON）")
+    p_ls.set_defaults(func=cmd_list_browsers)
 
     p_tpl = sub.add_parser("list-templates", help="读取当前拼多多编辑页可选的尺码模板与运费模板")
     p_tpl.add_argument(
@@ -1395,6 +1637,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("listing", help="pdd_listing.json 文件路径")
     p_run.add_argument(
         "--cdp-url", default=DEFAULT_CDP_HTTP, help="CDP HTTP 地址（默认 http://127.0.0.1:9222）"
+    )
+    p_run.add_argument(
+        "--backend",
+        choices=["cdp", "ego"],
+        default="cdp",
+        help="cdp=任意浏览器的标准 CDP 端口；ego=复用已登录的 Egolite 页面（无需 9222）",
     )
     p_run.add_argument("--mode", choices=["draft", "publish"], help="上架模式（覆盖 listing 中的 mode）")
     p_run.add_argument("--title", help="覆盖商品标题")

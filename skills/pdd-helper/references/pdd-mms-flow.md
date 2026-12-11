@@ -1,27 +1,38 @@
 # 拼多多商家后台（MMS）CDP 长连接上架操作流
 
-本流程参考 `pdd-helper-studio` 浏览器扩展的实测页面流转与选择器，**强制通过 CDP（Chrome DevTools Protocol）WebSocket 长连接**接管本地已打开/已登录的 Chrome 浏览器，在 `https://mms.pinduoduo.com` 上完成本地主图、白底图、详情图、SKU 图与商品详情图的自动上传与保存草稿/正式上架。
+本流程参考 `pdd-helper-studio` 浏览器扩展的实测页面流转与选择器，通过 **CDP（Chrome DevTools Protocol）** 接管本地已登录的浏览器，在 `https://mms.pinduoduo.com` 上完成主图、白底图、长图、详情图、SKU 图的上传与保存草稿/正式上架。
+
+**不扫描安装路径查找浏览器**：先从运行环境查询**正在运行**的浏览器进程（`list-browsers`），
+有带 CDP 端口的就复用；有浏览器但没端口就提示用户开启；完全没有运行浏览器就询问用户用哪个，
+再由 `--browser <路径>` 启动。若浏览器本身不开放 CDP 端口（例如 Egolite 运行时），用 `--backend ego`
+复用其已登录页面，通过页面级 CDP 通道执行同一套步骤。
+
+> CDP 端点拉不起来或连接中断时，改用 [browser-flow.md](browser-flow.md) 的通用流程（已实测可完成保存草稿），不要卡住上架任务。
 
 ---
 
-## 一、CDP 长连接准备与检测（支持 macOS / Linux / Windows）
+## 一、CDP 准备与检测（支持 macOS / Linux / Windows，不限定浏览器）
 
-1. 可直接用脚本自动跨平台拉起带远程调试端口（默认 `9222`）的 Chrome / Chromium / Edge：
+1. 先查询运行环境中的浏览器（不扫描安装目录）：
    ```bash
-   uv run --with websockets python skills/pdd-helper/scripts/pdd_cdp_publish.py launch-cdp
+   python skills/pdd-helper/scripts/pdd_cdp_publish.py list-browsers
+   python skills/pdd-helper/scripts/pdd_cdp_publish.py launch-cdp
    ```
-   或按系统手动启动：
-   - **Linux**：`google-chrome --remote-debugging-port=9222 --user-data-dir=/tmp/pdd-chrome-profile`
-   - **Windows (PowerShell / CMD)**：`"C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="%TEMP%\pdd-chrome-profile"`
-   - **macOS**：`"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --remote-debugging-port=9222 --user-data-dir=/tmp/pdd-chrome-profile`
-2. 使用脚本检测 CDP 端点（`/json/list`）及各标签页 `webSocketDebuggerUrl`：
+   - 有带 CDP 端口的实例 → 直接复用，进入下一步；
+   - 有浏览器但都没端口 → 提示用户用原 profile 重启并加 `--remote-debugging-port=9222`，或改用 ego 后端；
+   - 没有运行中的浏览器（退出码 6）→ 询问用户用哪个，再用
+     `launch-cdp --browser <路径>` 启动。
+2. 检测 CDP 端点（`/json/list`）及各标签页 `webSocketDebuggerUrl`：
    ```bash
-   uv run --with websockets python skills/pdd-helper/scripts/pdd_cdp_publish.py check-cdp
+   python skills/pdd-helper/scripts/pdd_cdp_publish.py check-cdp
    ```
-3. **长连接优势**：
-   - 复用本地 Chrome 真实登录态与 Anti-Content 环境；
-   - 通过 `DOM.setFileInputFiles` 直接传入本地图片绝对路径，无需额外中转上传；
-   - 全程保持同一条 `ws://127.0.0.1:9222/devtools/page/<targetId>` WebSocket 长连接。
+3. **复用已登录的 Egolite**：它运行时不开放标准 9222 端口，改用页面级 CDP 通道：
+   ```bash
+   python skills/pdd-helper/scripts/pdd_cdp_publish.py run <pdd_ready>/pdd_listing.json --backend ego --mode draft
+   ```
+   该模式无需 `launch-cdp` / `check-cdp`，直接使用已登录的 Egolite 页面执行同样的上架步骤。
+4. **优势**：复用真实登录态；通过文件输入直接传本地绝对路径；标准 CDP 模式全程保持一条
+   `ws://127.0.0.1:9222/devtools/page/<targetId>` WebSocket 长连接。
 
 ---
 
@@ -65,10 +76,10 @@
 
 ```bash
 # 1. 默认：保存到草稿箱（安全模式）
-uv run --with websockets python skills/pdd-helper/scripts/pdd_cdp_publish.py run <pdd_listing.json> --mode draft
+python skills/pdd-helper/scripts/pdd_cdp_publish.py run <pdd_listing.json> --mode draft
 
 # 2. 正式上架（必须用户明确确认后才允许加 --confirm-publish）
-uv run --with websockets python skills/pdd-helper/scripts/pdd_cdp_publish.py run <pdd_listing.json> --mode publish --confirm-publish
+python skills/pdd-helper/scripts/pdd_cdp_publish.py run <pdd_listing.json> --mode publish --confirm-publish
 ```
 
 | 目标动作 | 页面操作 | 确认门槛 |
