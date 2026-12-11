@@ -1,0 +1,288 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "forge.py"
+ASSET_FACTORY = Path(__file__).resolve().parents[2] / "assets" / "factory"
+TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
+)
+
+
+def _load_forge():
+    spec = importlib.util.spec_from_file_location("forge_script", SCRIPT_PATH)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["forge_script"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_discover_catalog_reads_builtin_styles() -> None:
+    forge = _load_forge()
+    result = forge.discover_catalog(ASSET_FACTORY)
+    styles = {item["id"]: item for item in result["styles"]}
+    assert set(styles) >= {"short", "long"}
+    assert styles["short"]["pdd_profile"] == "短袖"
+    assert {c["color"] for c in styles["short"]["colors"]} == {"白", "黑", "白灰", "浅灰"}
+    assert styles["long"]["pdd_profile"] == "长袖"
+    assert {c["color"] for c in styles["long"]["colors"]} == {
+        "白",
+        "黑",
+        "白灰",
+        "浅灰",
+        "深灰",
+        "藏青",
+    }
+    for style in styles.values():
+        for entry in style["colors"]:
+            assert Path(entry["front"]).is_file()
+            assert Path(entry["back"]).is_file()
+
+
+def test_discover_catalog_auto_discovers_new_style_without_catalog_json(tmp_path: Path) -> None:
+    forge = _load_forge()
+    hoodie = tmp_path / "hoodie" / "黑"
+    hoodie.mkdir(parents=True)
+    (hoodie / "front.png").write_bytes(TINY_PNG)
+
+    result = forge.discover_catalog(tmp_path)
+    assert len(result["styles"]) == 1
+    style = result["styles"][0]
+    assert style["id"] == "hoodie"
+    assert style["colors"][0]["color"] == "黑"
+    assert style["colors"][0]["back"] is None
+
+
+def test_load_image_config_env_priority_and_custom_provider(tmp_path: Path) -> None:
+    forge = _load_forge()
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(
+        "OPENAI_API_KEY=from-dotenv\nAIONFORGE_IMAGE_MODEL=gpt-image-1\n",
+        encoding="utf-8",
+    )
+    cfg = forge.load_image_config(env={}, dotenv_path=dotenv)
+    assert cfg.provider == "openai"
+    assert cfg.api_key == "from-dotenv"
+    assert cfg.model == "gpt-image-1"
+    assert cfg.api == "edits_multipart"
+
+    cfg_override = forge.load_image_config(
+        env={"GEMINI_API_KEY": "gem-key"},
+        dotenv_path=dotenv,
+    )
+    assert cfg_override.provider == "gemini"
+    assert cfg_override.api == "gemini_generate_content"
+
+    cfg_custom = forge.load_image_config(
+        env={
+            "AIONFORGE_API_KEY": "custom-key",
+            "AIONFORGE_API_BASE": "https://relay.example.com/v1",
+            "AIONFORGE_IMAGE_MODEL": "my-model",
+        },
+        dotenv_path=tmp_path / "missing.env",
+    )
+    assert cfg_custom.provider == "custom"
+    assert cfg_custom.api_base == "https://relay.example.com/v1"
+
+
+def test_multipart_adapter_uses_image_array_and_backs_up_existing_output(tmp_path: Path) -> None:
+    forge = _load_forge()
+    ref1 = tmp_path / "base.png"
+    ref2 = tmp_path / "print.png"
+    ref1.write_bytes(TINY_PNG)
+    ref2.write_bytes(TINY_PNG)
+    out = tmp_path / "bg_white" / "short-白.png"
+    out.parent.mkdir(parents=True)
+    out.write_bytes(b"old-image")
+    backup_dir = tmp_path / ".tmp"
+
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["body"] = request.read()
+        return httpx.Response(
+            200,
+            json={"data": [{"b64_json": base64.b64encode(TINY_PNG).decode("ascii")}]},
+        )
+
+    client = httpx.AsyncClient(
+        base_url="https://api.openai.com/v1",
+        transport=httpx.MockTransport(handler),
+    )
+    adapter = forge.MultipartEditsImageAdapter(client, model="gpt-image-1")
+    backup = forge.backup_if_exists(out, backup_dir)
+    assert backup is not None and backup.read_bytes() == b"old-image"
+
+    asyncio.run(adapter.edit("keep cut", [ref1, ref2], out, aspect="1:1"))
+    asyncio.run(adapter.aclose())
+    assert out.read_bytes() == TINY_PNG
+    assert b'name="image[]"' in captured["body"]
+
+
+def test_gemini_adapter_passes_aspect_ratio_and_retries_on_429(tmp_path: Path) -> None:
+    forge = _load_forge()
+    ref = tmp_path / "hero.png"
+    ref.write_bytes(TINY_PNG)
+    out = tmp_path / "long.png"
+    calls = {"count": 0, "payload": None}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        calls["payload"] = json.loads(request.content.decode("utf-8"))
+        if calls["count"] == 1:
+            return httpx.Response(429, text="rate limited")
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "image/png",
+                                        "data": base64.b64encode(TINY_PNG).decode("ascii"),
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient(
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        transport=httpx.MockTransport(handler),
+    )
+    inner = forge.GeminiImageAdapter(client, model="gemini-3-pro-image")
+    retrying = forge.RetryingImageAdapter(inner, label="gemini/test", retries=2, backoff=0.0)
+    asyncio.run(retrying.edit("make 2:3", [ref], out, aspect="2:3"))
+    asyncio.run(retrying.aclose())
+
+    assert calls["count"] == 2
+    assert out.read_bytes() == TINY_PNG
+    assert calls["payload"]["generationConfig"]["imageConfig"]["aspectRatio"] == "2:3"
+
+
+def test_load_image_config_routes_api_and_builds_adapter(tmp_path: Path) -> None:
+    forge = _load_forge()
+    missing = tmp_path / "missing.env"
+
+    cfg_grok = forge.load_image_config(env={"XAI_API_KEY": "k"}, dotenv_path=missing)
+    assert cfg_grok.provider == "grok"
+    assert cfg_grok.api == "edits_json"
+
+    cfg_dashscope = forge.load_image_config(
+        env={"DASHSCOPE_API_KEY": "k"}, dotenv_path=missing
+    )
+    assert cfg_dashscope.provider == "dashscope"
+    assert cfg_dashscope.api == "dashscope_async"
+
+    for cfg in (cfg_grok, cfg_dashscope):
+        adapter = forge.build_adapter(cfg)
+        assert isinstance(adapter, forge.RetryingImageAdapter)
+        asyncio.run(adapter.aclose())
+
+
+def test_dashscope_adapter_submits_base_image_and_polls_until_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    forge = _load_forge()
+    ref = tmp_path / "base.png"
+    ref.write_bytes(TINY_PNG)
+    out = tmp_path / "out.png"
+    polls = {"count": 0}
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "POST" and path.endswith(
+            "/services/aigc/image2image/image-synthesis"
+        ):
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(200, json={"output": {"task_id": "task-1"}})
+        if request.method == "GET" and path.endswith("/tasks/task-1"):
+            polls["count"] += 1
+            if polls["count"] == 1:
+                return httpx.Response(200, json={"output": {"task_status": "RUNNING"}})
+            return httpx.Response(
+                200,
+                json={
+                    "output": {
+                        "task_status": "SUCCEEDED",
+                        "results": [{"url": "https://img.example/x.png"}],
+                    }
+                },
+            )
+        if str(request.url) == "https://img.example/x.png":
+            captured["image_headers"] = dict(request.headers)
+            return httpx.Response(200, content=TINY_PNG)
+        return httpx.Response(404, text=f"unexpected: {request.method} {request.url}")
+
+    client = httpx.AsyncClient(
+        base_url="https://dashscope.aliyuncs.com/api/v1",
+        headers={"Authorization": "Bearer k"},
+        timeout=42.0,
+        transport=httpx.MockTransport(handler),
+    )
+
+    def fake_download_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
+        captured["download_timeout"] = timeout
+        return httpx.AsyncClient(timeout=timeout, transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(forge, "_new_download_client", fake_download_client)
+
+    adapter = forge.DashScopeImageAdapter(client, model="wanx2.1-imageedit")
+    asyncio.run(adapter.edit("make white bg", [ref], out, aspect="1:1"))
+    asyncio.run(adapter.aclose())
+
+    assert polls["count"] == 2
+    assert out.read_bytes() == TINY_PNG
+    body = captured["body"]
+    assert isinstance(body, dict)
+    base_image_url = body["input"]["base_image_url"]
+    assert str(base_image_url).startswith("data:image/png;base64,")
+    # 结果图用匿名客户端下载：不带供应商 Authorization，且沿用配置的超时。
+    image_headers = captured["image_headers"]
+    assert isinstance(image_headers, dict)
+    assert "authorization" not in image_headers
+    assert captured["download_timeout"] == client.timeout
+
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def test_skills_follow_spec_without_pyproject() -> None:
+    skills_dir = REPO_ROOT / "skills"
+    skill_dirs = sorted(p for p in skills_dir.iterdir() if p.is_dir())
+    assert [p.name for p in skill_dirs] == ["aionforge", "pdd-helper"]
+
+    for skill in skill_dirs:
+        skill_md = skill / "SKILL.md"
+        assert skill_md.is_file()
+        lines = skill_md.read_text(encoding="utf-8").splitlines()
+        assert len(lines) < 500, f"{skill.name}/SKILL.md 超过 500 行"
+        assert lines[0].strip() == "---"
+        frontmatter = "\n".join(lines[1 : lines.index("---", 1)])
+        assert f"name: {skill.name}" in frontmatter
+        assert "description:" in frontmatter
+        assert not (skill / "scripts" / "pyproject.toml").exists()
+
+        symlink = REPO_ROOT / ".agents" / "skills" / skill.name
+        assert symlink.is_symlink()
+        assert symlink.resolve() == skill.resolve()
+
+        for py_file in (skill / "scripts").glob("*.py"):
+            head = "\n".join(py_file.read_text(encoding="utf-8").splitlines()[:6])
+            assert "# /// script" in head, f"{py_file.name} 缺少 PEP 723 文件头"

@@ -1,4 +1,0 @@
-interface:
-  display_name: "AionForge 印花电商出图"
-  short_description: "印花提取与正反面分析、左胸核心小标、T 恤实拍撞色适配与合成、模特主图与详情图"
-  default_prompt: "使用 $aionforge 根据我提供的印花、T 恤实拍和模特素材完成提取分析、实拍合成、主图与详情图。"

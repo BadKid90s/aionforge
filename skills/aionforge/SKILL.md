@@ -1,95 +1,190 @@
 ---
 name: aionforge
 description: >
-  T 恤印花电商 AI 出图入口：从印花素材推断 logo，建立工作区，调度「印花提取与正反面分析（背面配左胸核心小印花）→
-  T 恤实拍撞色适配与正反面合成 → 模特锁脸换衣主图 → 详情卖点图」全流程。
-  严格区分工具层（确定性原子执行）与流程层（思考 → 事实锁定 → 生成 → 检查四步闭环）。
-  只要用户提供印花图案、T 恤实拍图、模特图并希望提取印花、判断正反面、提取左胸核心图标、调色防撞色、
-  合成 T 恤实拍商品图、生成模特主图或详情图，就使用本 Skill。
-  命中更具体的 aionforge-* 流程时先加载对应 Skill 再执行。
-  只是讨论或修改 AionForge 代码、聊电商运营而不需要出图时不要使用。
+  T 恤印花电商纯 AI 出图入口：结合内置工厂实拍底图（短袖 short 4 色 / 长袖 long 6 色），
+  把印花图或参考款图重绘为纯白底商品图（bg_white）、模特主图（main）与 2:3 拼多多商品长图（auxiliary）。
+  当用户要求「印花出图」「把印花做成 T 恤商品图」「参考图重绘 / 翻新 / 竞品图改款」
+  「结合工厂实拍底图生成短袖 / 长袖商品图」「生成模特主图 / 模特换装试穿」「生成拼多多长图」
+  「电商商品图 / 白底图 / SKU 图」时使用，出图后衔接 /pdd-helper 上架拼多多。
+  只在修改 AionForge 代码、跑测试或纯讨论方案 / 电商运营而不需要实际出图时不要使用。
 ---
 
-# AionForge 总控入口
+# AionForge：工厂实拍底图 + 纯 AI 多图重绘出图
 
-你是业务编排器，不是画师。你负责串联 **「印花提取与正反分析 → T 恤实拍调色合成 → 模特主图 → 详情图」** 四大阶段，在每个阶段严格执行 **「思考 (Think) → 事实锁定 (Lock) → 生成 (Generate) → 检查 (Verify)」** 闭环；所有确定性图像处理与模型调用一律交给工具层的 `forge` CLI。
+你负责把**印花图或参考款图**变成可直接上架的商品图。全程不做本地像素级合成，所有出图都通过
+`forge.py edit` 调用图片模型做多图参考重绘。一套商品 = 一个 `output/<slug>/` 交付目录。
 
-一套图 = 一个 logo 工作区 + 一个商品工作区 + 一份 `facts.json` + 逐张生成与质检。
-
-## 核心架构：工具与流程分离
-
-| 层级 | 职责边界 | 位置 |
-| --- | --- | --- |
-| **流程层（Skills）** | 只负责业务规则、四步闭环（**思考 → 事实锁定 → 生成 → 检查**）、用户确认门槛、按名称调度工具与失败路由。禁止在流程里硬编码 CLI 参数。 | `aionforge-print`、`aionforge-product`、`aionforge-main`、`aionforge-detail`、`aionforge-auxiliary`、`pdd-help` |
-| **契约层（Contracts）** | 定义目录结构、`facts.json` 唯一真相源、参考图角色隔离、跨阶段交接门槛。 | [contracts/workspace.md](references/contracts/workspace.md)、[contracts/facts.md](references/contracts/facts.md)、[contracts/reference-roles.md](references/contracts/reference-roles.md)、[contracts/pipeline.md](references/contracts/pipeline.md) |
-| **工具层（Tools）** | 提供无业务假设的确定性原子能力（抠图、指标测量、核心元素提取、色彩适配、本地合成、模型出图、客观校验）。调用前必读对应工具卡。 | [tools/index.md](references/tools/index.md) |
-
-## 先定 logo 和商品
-
-- **logo = 要印在 T 恤上的图案 / 设计名**（从图案主标题文字、设计署名或文件名推断；素材站水印绝不是 logo 名）。作为 `output/<logo>/` 的第一层目录。
-- **product = T 恤 / 成衣款式短名**（如 `short` 短袖、`long` 长袖、`tee`、`hoodie`），颜色取自 T 恤实拍文件名或用户说明（如 `black`、`white`、`浅灰`）。成品统一命名 `<product>-<color>`。
-- **一批印花时**：先按图案主标题分组，用印花流程做批量体检和正反面建议表，再确认当前做哪一个图案，不把多个无关图案混入同一件商品。
-
-## 目录契约（摘要）
+## 交付目录契约（只产出这三类图）
 
 ```text
-output/<logo>/
-  bg_white/<product>-<color>.png          # 正面 T 恤实拍合成图（后续正面衣服唯一真相源）
-  bg_white/<product>-<color>-back.png     # 背面 T 恤实拍合成图（有背面印花时生成）
-  main/<product>-<color>-<pose>.png       # 模特锁脸换衣主图与多姿势图
-  detail/<product>-<color>-<detail-id>.png # 基于主图与商品图生成的详情卖点图
-  .forge/products/<product>/              # facts.json / refs / prompts / tmp / history
+output/<slug>/
+  meta.json                                  # 锁定的事实，供自查与 /pdd-helper 自动识别
+  bg_white/<style>-<color>.png               # 正面白底商品图（唯一衣服真相源）
+  bg_white/<style>-<color>-back.png          # 有背面印花时才生成
+  main/<style>-<color>-hero.png              # 主推色模特主图（1:1）
+  auxiliary/<style>-long.png                 # 拼多多商品长图（2:3，每个商品 1 张）
+  .tmp/                                      # edit 覆盖同名文件前的自动备份
 ```
 
-三个交付目录（`bg_white` / `main` / `detail`）只放通过质检的成品；透明印花、左胸核心小标、各色适配印花、Prompt 和历史归档全部收在 `.forge`。详见 [contracts/workspace.md](references/contracts/workspace.md)。
+`<style>` 取 catalog 的 `id`（`short` / `long`），`<color>` 取 catalog 的颜色名（如 `白`、`黑`）。
 
-## 四阶段核心流程路由
+**不生成详情图。** 详情页由 `/pdd-helper` 用内置通用详情图与 `main/` 主图一键拼装，
+既省出图时间与成本，也避免详情图与商品图风格不一致。
 
-| 阶段 | 用户意图 | 流程 Skill | 核心产出 |
-| --- | --- | --- | --- |
-| **阶段 1：印花准备** | 高清 4K 工厂印刷级提取、封闭区精细处理与黑/白/灰三色底板质检、正反面分析与左胸小标 | `aionforge-print` | 4K 透明主印花 `refs/<product>-print.png`、左胸核心图标 `refs/<product>-core.png`、`facts.print.placements` |
-| **阶段 2：实拍调色与合成** | 解决印花与 T 恤底色冲突、调整适配印花颜色、合成到 T 恤正面/背面实拍图 | `aionforge-product` | 各色适配印花 `refs/*-fit.png`、正反面实拍商品图 `bg_white/<product>-<color>[-back].png` |
-| **阶段 3：模特主图** | 根据模特图和合成好的 T 恤图生成主图、保留模特原脸、默认按「一种印花一种专属风格场景、多种姿势」生成，前胸+后背双面印花款必须正面和背面双展示（默认推荐单色匹配全部模特图，也可多色循环轮换模特图；SKU 图由合成白底图承接） | `aionforge-main` | 锚点主图 `main/<product>-<color>-hero.png` 与多姿势主图 |
-| **阶段 4：详情卖点图** | 根据生成的主图和商品实拍图生成详情图、局部放大、正反对比、多场景 | `aionforge-detail` | 详情图 `detail/<product>-<color>-<detail-id>.png` |
+## 第 0 步：环境自检
 
-一句话包含多步时，严格按 `aionforge-print → aionforge-product → aionforge-main → aionforge-detail` 顺序推进，共用同一个 `product_dir`。
+```bash
+uv run skills/aionforge/scripts/forge.py doctor
+```
 
-## 全局「思考 → 事实锁定 → 生成 → 检查」四步铁律
+> 以下命令以仓库根目录为当前目录；若 Skill 安装在 agent 的 skills 目录，请把 `skills/aionforge` 替换为本 Skill 目录的绝对路径。
 
-任何阶段都不得跳步，必须按以下四步循环执行：
+`key_configured` 为 `false` 时，先让用户按 [.env.example](.env.example) 配置模型供应商
+（查找顺序：进程环境 > 当前目录 `.env` > `skills/aionforge/.env`），不要继续出图，也不要编造 Key。
 
-1. **思考 (Think)**：看图 + 跑客观测量工具（如 `doctor` 检查环境、`print metrics` 测印花与底色指标），分析正反面适用性、左胸核心元素候选、T 恤实拍底色冲突风险、模特五官与姿势方向。
-2. **事实锁定 (Lock)**：将分析结果写入 `facts.json`（含款式、颜色、正反面 `placements`、左胸小标、各颜色撞色适配策略、模特特征与 `uncertain`），**列出关键决策请用户确认；未经确认禁止进入合成与出图**。
-3. **生成 (Generate)**：优先使用本地确定性工具（`cutout` 抠图、`print adapt` 调色、`composite` 像素级合成 T 恤实拍），需要语义理解或生成实景时才调用模型工具（`extract-core-element` 提取左胸小标、`generate` 出模特主图与详情图）。
-4. **检查 (Verify)**：先跑 `prompt check` / `verify` 做客观硬指标校验，再由 Agent 看图核对清单（文字零重绘、对比度达标、正背面不串位、五官一致且头随身体自然转动、画幅铺满无留白）。不合格单张重做，通过后回写 `canonical` 供下一阶段复用。
+## 四步闭环：思考 (Think) → 事实锁定 (Lock) → 生成 (Generate) → 检查 (Verify)
 
-## 三条视觉红线
+每一步都不能跳。跳步的代价是版型跑偏、印花错位或模特沿用旧衣，最终整批图重做。
 
-- **锁衣 = 衣服完全使用生成的商品图，严禁沿用模特原衣款式与尺寸**：模特身上穿的衣服必须 100% 由生成的商品实拍白底图（`bg_white`）定义，整体长宽比例、肩线落肩幅度、胸腰宽松量、衣长相对腰臀位置、袖长相对手肘位置，必须严格参考商品图；袖口做工（如平口双车线）、领口罗纹与下摆细节必须与白底图 100% 保持一致。严禁沿用模特原图旧衣的紧身剪裁、旧领型或旧尺寸，严禁把商品图当贴纸贴在模特旧衣服上。
-- **锁脸 = 锁五官和眼神，头颈必须随姿势自然转动**：换装与多姿势派生必须保留同一模特的眼型、瞳色、双眼皮、眼神光和五官比例；但侧身、行走、回眸展示背面印花时，头颈与视线必须顺应身体转向（看见侧脸或后脑），严禁把正面证件照脸硬贴在侧身或后背上。
-- **比例不符一律扩图铺满，严禁留白**：参考图与目标画幅比例不一致时，默认扩图延伸场景铺满画幅，禁止留白边、黑边或 letterbox。
+### 1. 思考 (Think)
 
-## 工具索引
+```bash
+uv run skills/aionforge/scripts/forge.py catalog            # 全部款式与颜色
+uv run skills/aionforge/scripts/forge.py catalog --style long
+```
 
-完整索引与调用卡片见 [tools/index.md](references/tools/index.md)：
+- 读用户输入并判定模式：
+  - **模式 A（印花图输入）**：提取印花主题、文字/图形、正反面归属（背面大印花可配左胸小标），
+    匹配内置款式与颜色。
+  - **模式 B（参考成衣图 / 竞品图 / 旧图）**：只吸收印花主题、配色与构图氛围，
+    **明确丢弃原图衣服的版型、袖长、领型、面料与底色**，强制替换为工厂实拍底图。
+- 用户另给模特图时记为锁脸模特；未提供则由 AI 生成自然真实的年轻女模特（不内置固定模特）。
+- 款式、颜色或正反面存在歧义时，向用户简短确认一次；信息明确就直接推进。
 
-- **环境与工作区**：`doctor`、`product init`
-- **印花提取与分析**：`cutout`、`print metrics`、`extract-core-element`
-- **颜色适配与实拍合成**：`print adapt`、`composite`
-- **模型生图与校验**：`generate`、`prompt check`、`verify`
+**为什么先跑 `catalog`：** 款式 ID、颜色名、工厂底图路径和 `pdd_profile` 都以它为准。
+先锁定这些事实，才能保证后面生成的图与 `/pdd-helper` 的「短袖 / 长袖」属性母版严格对齐，
+不会中途换款、换色或把长短袖属性填错。
+
+### 2. 事实锁定 (Lock)
+
+在 `output/<slug>/` 写入 `meta.json`，把这些事实一次锁死：
+
+```json
+{
+  "slug": "wild-soul",
+  "product_name": "短袖T恤",
+  "style": "short",
+  "pdd_profile": "短袖",
+  "mode": "print",
+  "colors": ["白", "黑", "白灰", "浅灰"],
+  "hero_color": "白",
+  "print_placement": "front",
+  "has_back_print": false,
+  "print_keywords": ["美式复古", "字母印花"],
+  "model_ref": null
+}
+```
+
+`mode` 取 `print` 或 `reference`；`print_placement` 取 `front`、`back` 或 `both`。
+
+- `slug` 用印花主题/设计名生成小写 ASCII 短横线短名（如 `wild-soul`），作为交付目录名。
+- `product_name` / `style` / `pdd_profile` 取自 catalog；`colors` 是本次要出的颜色；
+  `hero_color` 是主推色（`main/` 与 `auxiliary/` 都用它）。
+- `print_keywords` 写 2–4 个印花/风格词，供 `pdd-helper` 生成标题。
+- `model_ref` 填用户提供的模特图路径；没有则保持 `null`。
+- 同时锁定参考图角色：**工厂实拍底图 = 版型/袖口/领口/底色唯一真相源**；
+  通过质检的 `bg_white/` = 后续所有模特图与长图的**唯一衣服真相源**。
+
+**为什么先锁 `meta.json`：** 它是本 Skill 自查与 `/pdd-helper` 交接的唯一机器可读契约。
+`pdd_profile` 决定上架用哪套属性母版，`has_back_print` 与 `print_keywords` 决定标题与详情策略；
+先写清楚，后续生成和上架都不会跑版。
+
+### 3. 生成 (Generate)
+
+严格按 `bg_white/` → `main/` → `auxiliary/` 的依赖顺序出图。Prompt 模板与逐图质检项见
+[references/prompts.md](references/prompts.md)，出每类图前按需读取对应章节。
+
+**3.1 先出白底商品图 `bg_white/`（1:1）**
+
+参考图顺序：`[对应颜色工厂底图, 印花图或参考款图]`。
+
+```bash
+uv run skills/aionforge/scripts/forge.py edit \
+  --ref "skills/aionforge/assets/factory/short/白/front.png" \
+  --ref "素材/我的印花.png" \
+  --prompt "<按 references/prompts.md 第 1 节填写>" \
+  --out "output/wild-soul/bg_white/short-白.png" \
+  --aspect 1:1
+```
+
+每个颜色都出一张；有背面印花时用工厂 `back.png` 再加出 `bg_white/<style>-<color>-back.png`。
+
+**为什么必须先出 `bg_white/` 并通过看图质检：** 它同时是拼多多 SKU 图与 1:1 白底辅助图，
+更是后面模特主图和长图的唯一衣服真相源。衣服的问题先在这层暴露，比在模特图里返工便宜得多；
+只有质检通过的白底图，才能保证模特图不改袖口、不跑印花。
+
+**3.2 再出模特主图 `main/`（1:1）**
+
+参考图顺序：`[对应颜色 bg_white 正面图]`；用户提供模特图时追加 `[模特图]` 锁脸。
+
+```bash
+uv run skills/aionforge/scripts/forge.py edit \
+  --ref "output/wild-soul/bg_white/short-白.png" \
+  --prompt "<按 references/prompts.md 第 2 节填写>" \
+  --out "output/wild-soul/main/short-白-hero.png" \
+  --aspect 1:1
+```
+
+主推色至少 1 张 `hero`；需要多姿势时保持同一套衣服事实，按需补图。Prompt 必须强制衣服
+版型/袖口/领口/印花位置与尺寸 100% 沿用 `bg_white/`，**杜绝沿用模特原衣**。
+
+**3.3 最后出拼多多长图 `auxiliary/<style>-long.png`（2:3）**
+
+参考图顺序：`[主推色 main 主图, 对应 bg_white]`。
+
+```bash
+uv run skills/aionforge/scripts/forge.py edit \
+  --ref "output/wild-soul/main/short-白-hero.png" \
+  --ref "output/wild-soul/bg_white/short-白.png" \
+  --prompt "<按 references/prompts.md 第 3 节填写>" \
+  --out "output/wild-soul/auxiliary/short-long.png" \
+  --aspect 2:3
+```
+
+2:3 竖版、单人正面居中、全身或七分身、自然背景，画面无文字水印与牛皮癣。
+
+### 4. 检查 (Verify)
+
+**每出一张就立刻看图质检，不要等整批出完才查。** 红线摘要：
+
+| 目录 | 必查红线 |
+| --- | --- |
+| `bg_white/` | 纯白 `#FFFFFF`；版型/肩线/袖长/领口/袖口/下摆与工厂底图一致；颜色与 catalog 一致；印花位置大小正确、正背面不串位；文字零错字零变形；深色底对比清晰；无模特/衣架/水印/背景杂物 |
+| `main/` | 衣服与 `bg_white/` 100% 一致（尤其印花位置与尺寸、袖长、领型）；未沿用模特原衣；锁脸模特五官一致；手部肢体无畸变；1:1 居中无留白；无文字水印 |
+| `auxiliary/` | 2:3 竖版、单人正面居中完整；模特与衣服和 `main/` 一致；自然背景无路人招牌；零文字/水印/贴纸/牛皮癣；印花未裁切变形 |
+
+不合格就**只重跑单张**：保留原 `--out`，`forge.py edit` 会自动把旧图备份到 `output/<slug>/.tmp/`；
+优先在 Prompt 里加强对应红线后重跑，同一张最多重试 2 次，仍不合格就把问题图交给用户拍板。
+
+全部通过后，输出交付清单（每个文件的路径与对应的颜色/款式），然后交接上架。
 
 ## 资源地图
 
-按需读取，路径相对本 Skill 目录：
-
 | 什么时候读 | 文件 |
 | --- | --- |
-| 目录、facts 结构、参考图角色、阶段交接契约 | `references/contracts/workspace.md`、`references/contracts/facts.md`、`references/contracts/reference-roles.md`、`references/contracts/pipeline.md` |
-| CLI 全局约定与任何工具的参数卡片 | `references/cli.md`、`references/tools/index.md` |
-| 印花正反面判断、左胸核心图标、底色撞色适配规则 | `references/print/placement.md`、`references/print/element.md`、`references/print/ink.md` |
-| 编写生图 Prompt 的组段公式 | `references/prompts/formula.md` |
-| 印花提取 / 复杂褶皱合成 Prompt 模板 | `references/prompts/extract.md`、`references/prompts/compose.md` |
-| 模特锚点换衣 / 多姿势裂变 Prompt 模板 | `references/prompts/tryon.md`、`references/prompts/vary.md` |
-| 详情卖点信息图 Prompt 模板与转化合规框架 | `references/detail-framework.md`、`references/prompts/infographic.md` |
-| T 恤姿势套餐与详情图型菜单 | `references/shots-womenswear.md`、`references/catalog/looks.json` |
-| 平台尺寸比例、字体配色与风格锁 | `references/platforms.md`、`references/typography.md`、`references/style-lock.md`、`references/catalog/typography.json` |
+| 三类图的 Prompt 模板与逐图质检清单 | `references/prompts.md` |
+| 模型供应商环境变量模板与查找顺序 | `.env.example` |
+| 内置工厂底图（由 catalog 自动发现，新增款式即插即用） | `assets/factory/<style>/<color>/{front,back}.png` |
+| 出图、款式扫描与环境自检命令 | `scripts/forge.py`（`doctor` / `catalog` / `edit`） |
+
+## 交接给 `/pdd-helper`
+
+`/pdd-helper` 会读取 `output/<slug>/meta.json`，并复用：
+
+- `bg_white/` → 拼多多白底辅助图与 SKU 颜色图；
+- `main/` → 轮播主图与详情图来源；
+- `auxiliary/<style>-long.png` → 商品长图；
+- `meta.json` 的 `pdd_profile` / `has_back_print` / `print_keywords` → 属性母版与标题生成。
+
+向用户确认交付目录后提示：**「运行 `/pdd-helper` 完成拼多多上架或存草稿」**。
+本 Skill 到此结束，不生成详情图，也不直接操作商家后台。

@@ -3,14 +3,13 @@
 # 统一修改所有清单里的版本号。
 #
 #   scripts/bump-version.sh           列出各文件当前版本，不一致时退出码 1
-#   scripts/bump-version.sh 0.2.0     全部改成 0.2.0，并刷新 uv.lock
+#   scripts/bump-version.sh 0.2.0     全部改成 0.2.0
 #
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SCRIPTS="skills/aionforge/scripts"
 
-# 第一行带 version 的 JSON 清单
+# 带 version 字段的 JSON 清单（版本号的唯一来源）
 JSON_FILES=(
   .claude-plugin/plugin.json
   .codex-plugin/plugin.json
@@ -18,15 +17,11 @@ JSON_FILES=(
   plugin.json
   gemini-extension.json
 )
-PYPROJECT="$SCRIPTS/pyproject.toml"
-INIT_PY="$SCRIPTS/aionforge/__init__.py"
 
 read_versions() {
   for f in "${JSON_FILES[@]}"; do
     printf '%s\t%s\n' "$(sed -nE 's/^  "version": "([^"]+)".*/\1/p' "$ROOT/$f" | head -1)" "$f"
   done
-  printf '%s\t%s\n' "$(sed -nE 's/^version = "([^"]+)"/\1/p' "$ROOT/$PYPROJECT")" "$PYPROJECT"
-  printf '%s\t%s\n' "$(sed -nE 's/^__version__ = "([^"]+)"/\1/p' "$ROOT/$INIT_PY")" "$INIT_PY"
 }
 
 if [[ $# -eq 0 ]]; then
@@ -48,9 +43,6 @@ fi
 for f in "${JSON_FILES[@]}"; do
   sed -i.bak -E "s/^(  \"version\": \")[^\"]+(\")/\1$NEW\2/" "$ROOT/$f"
 done
-sed -i.bak -E "s/^version = \"[^\"]+\"/version = \"$NEW\"/" "$ROOT/$PYPROJECT"
-sed -i.bak -E "s/^__version__ = \"[^\"]+\"/__version__ = \"$NEW\"/" "$ROOT/$INIT_PY"
 find "$ROOT" -name '*.bak' -not -path '*/.git/*' -delete
 
-(cd "$ROOT/$SCRIPTS" && uv lock -q)
 read_versions

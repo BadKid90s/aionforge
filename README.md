@@ -1,15 +1,11 @@
 # AionForge
 
-T 恤印花电商 AI 出图插件。把印花图案稿、T 恤正反面实拍图、模特照片丢给 Agent，它会严格遵循 **「思考 → 事实锁定 → 生成 → 检查」** 闭环：先提取透明印花、分析哪些适合印正面哪些适合印背面、为背面大图提取核心元素生成左胸小印花，再针对不同颜色 T 恤实拍底图做撞色调整适配并合成商品图，最后根据模特图生成锁脸主图与详情卖点图。
+女装电商 AI 出图 + 拼多多自动上架插件。整套流程只有 **2 个 Skill**：
 
-架构上严格区分**工具层（`forge` CLI 确定性原子工具）**与**流程层（Skills 业务编排）**：入口 `aionforge` 负责总控路由；四大核心流程依次为 `aionforge-print`、`aionforge-product`、`aionforge-main`、`aionforge-detail`。
+- **`aionforge`**：内置工厂实拍底图的**纯 AI 重绘生图**。把印花图或参考款图交给 Agent，它会严格遵循 **「思考 → 事实锁定 → 生成 → 检查」** 闭环，用内置的短袖 / 长袖工厂实拍底图，重绘出白底商品图（`bg_white`）、模特主图（`main`）与 `2:3` 拼多多商品长图（`auxiliary`）。
+- **`pdd-helper`**：把上面产出的图按拼多多平台规范做合规检测与尺寸适配，生成高权重标题，再通过 CDP 浏览器自动化把主图、白底辅助图、商品长图、SKU 图与**内置通用详情图**一键上传，保存到草稿箱或正式上架。
 
-- **阶段 1 印花准备（`aionforge-print`）**：提取透明印花、客观体检分析正反面适用性、提取核心元素生成左胸小印花，锁定正反面位置计划
-- **阶段 2 实拍调色与合成（`aionforge-product`）**：检测印花与各颜色 T 恤实拍底图的颜色冲突，调整适配印花颜色，合成正面 / 背面 `bg_white` 商品图
-- **阶段 3 模特主图（`aionforge-main`）**：保留模特原脸五官与眼神，将合成好的正反面 T 恤穿到模特身上，先出锚点主图再派生正面与背面回眸多姿势主图
-- **阶段 4 详情卖点图（`aionforge-detail`）**：基于生成的模特主图和 T 恤商品图，生成放大镜微距、正反双面三角度对比、60:40 分屏与多场景详情图
-
-输出以 **logo 为第一层目录**，每个 logo 下固定三个成品交付目录：`bg_white` / `main` / `detail`。提示词、透明印花、适配印花、事实和 manifest 收在 `.forge`，不污染成品目录。
+两个 Skill 的脚本都用 [PEP 723 内联依赖](https://peps.python.org/pep-0723/) 声明依赖，`uv run` 直接执行即可，无需 `pyproject.toml`、`uv sync` 或虚拟环境。
 
 支持 **Claude Code**、**Codex**、**Cursor**、**Gemini CLI**、**Grok Build**，以及其他支持 Agent Skills 的工具。
 
@@ -17,7 +13,7 @@ T 恤印花电商 AI 出图插件。把印花图案稿、T 恤正反面实拍图
 
 ### 1. 安装 uv
 
-插件自带的出图 CLI 用 [uv](https://docs.astral.sh/uv/) 运行，依赖会在第一次使用时自动安装。
+插件自带的出图与上架脚本都用 [uv](https://docs.astral.sh/uv/) 运行，依赖会在第一次使用时按 PEP 723 文件头自动安装。
 
 ```bash
 # macOS / Linux
@@ -67,7 +63,7 @@ codex plugin marketplace add BadKid90s/aionforge
 gemini extensions install https://github.com/BadKid90s/aionforge
 ```
 
-> 其他 Agent：从 [Releases](https://github.com/BadKid90s/aionforge/releases) 下载 `skills.zip`，解压到 Agent 的 skills 目录（如 `~/.claude/skills/`），会得到入口 `aionforge` 和一组 `aionforge-*` 工作流 Skill。
+> 其他 Agent：从 [Releases](https://github.com/BadKid90s/aionforge/releases) 下载 `skills.zip`，解压到 Agent 的 skills 目录（如 `~/.claude/skills/`），会得到 `aionforge` 与 `pdd-helper` 两个 Skill。
 
 ### 3. 配置图片模型 Key
 
@@ -117,7 +113,7 @@ source ~/.zshrc
 XAI_API_KEY=xai-你的key
 ```
 
-完整模板见 [`.env.example`](skills/aionforge/.env.example)。别把 `.env` 提交到 git。
+完整模板见 [`skills/aionforge/.env.example`](skills/aionforge/.env.example)。别把 `.env` 提交到 git。
 
 > 配了多个 Key 时按 Grok > OpenAI > Gemini > 通义万相 > 豆包 > 混元 > 千帆 的顺序自动选；都没有一等 Key、且同时配了 `AIONFORGE_API_BASE` + `AIONFORGE_API_KEY` 时才走其它 OpenAI 兼容网关。换模型用 `AIONFORGE_IMAGE_MODEL`。
 
@@ -129,70 +125,109 @@ XAI_API_KEY=xai-你的key
 帮我检查一下 aionforge 的环境
 ```
 
-Agent 会跑 `forge doctor`，Key、网络、目录都通过就可以用了。然后把图片拖进对话框：
+Agent 会跑 `forge.py doctor`，Key 通过就可以用了。然后把印花图或参考款图拖进对话框：
 
-- 「这批印花里哪些适合印在 T 恤正面，哪些适合印在背面？背面那几张在左胸前加个核心元素小印花」
-- 「把这个图案合成到黑色、白色 T 恤实拍图上，存在颜色冲突的话帮我调整适配印花颜色」
-- 「保留这个模特的脸，根据合成好的 T 恤图生成主图，并派生正面和背面回眸几个姿势」
-- 「根据生成的主图和商品图生成一套详情卖点图，平台是拼多多」
+- 「把这批印花做成短袖 T 恤的白底商品图、模特主图和拼多多长图」
+- 「参考这张竞品图，用工厂实拍底图重绘成纯白底商品图，不要照搬原图版型」
+- 「保留这个模特的脸，用刚才的 T 恤商品图生成主图」
 
-Agent 会在每个阶段按 **「思考 → 事实锁定 → 生成 → 检查」** 推进：先锁定商品与印花事实，确认后提取印花与左胸小标，再按 T 恤底色调色合成商品图，接着生成模特主图与详情图。
+出图完成后接着上架：
+
+```
+运行 /pdd-helper 把这套图存到拼多多草稿箱
+```
+
+## 内置素材
+
+### 工厂实拍底图 `skills/aionforge/assets/factory/`
+
+- `short/`：短袖 4 色（白 / 黑 / 白灰 / 浅灰）
+- `long/`：长袖 6 色（白 / 黑 / 白灰 / 浅灰 / 深灰 / 藏青）
+
+每个颜色都有 `front.png` / `back.png` 两张实拍，共 20 张。它们是**版型、袖口、领口、底色的唯一真相源**。新增款式只需在 `assets/factory/<style>/<color>/` 放入 `front.png` / `back.png` 与可选的 `catalog.json`，`forge.py catalog` 会自动发现。
+
+### 通用详情图 `skills/pdd-helper/assets/detail/`
+
+- `common/`：全款式共用的通用详情图（面料实拍、工艺细节、洗护说明、品质保障等）
+- `short/`：可选，仅短袖款式追加（如短袖尺码表）
+- `long/`：可选，仅长袖款式追加（如长袖尺码表）
+
+目录为空时 `pdd_prepare.py` 会自动回退用 `main/` 主图填充；若 `main/` 也没有图，详情图将为空。
 
 ## 输出目录
 
+一个商品 = 一个 `output/<slug>/` 交付目录：
+
 ```text
 output/
-  锁定目标/
+  wild-soul/
+    meta.json                         # 锁定的事实，供自查与 pdd-helper 自动识别
     bg_white/
-      short-black.png
-      short-black-back.png
-      short-白.png
-      short-浅灰.png
+      short-白.png                    # 正面白底商品图（唯一衣服真相源）
+      short-白-back.png               # 有背面印花时才生成
+      short-黑.png
     main/
-      short-black-hero.png
-      short-black-walk.png
-      short-black-studio-3q.png
-    detail/
-      short-black-craft.png
-    .forge/
-      products/
-        short/
-          facts.json
-          refs/
-          prompts/
-          manifest.json
-          history/
+      short-白-hero.png               # 模特主图（1:1）
+    auxiliary/
+      short-long.png                  # 拼多多商品长图（2:3）
+    .tmp/                             # 同名覆盖前的自动备份
 ```
 
-- `bg_white` 是印花调色并合成后的 T 恤实拍商品图，也是后续 `main` / `detail` 的唯一衣服真相源；`-back` 是背面商品图。
-- `main` 是模特锁脸换衣与多姿势主图；先出 `hero` 锚点，后续姿势从它派生。
-- `detail` 基于 `main` 模特主图与 `bg_white` 商品图生成详情卖点图。
-- 同名重跑覆盖成品，旧图自动进 `history/`；不会堆出一串时间戳目录。
+- `bg_white` 是重绘后的纯白底商品图，也是拼多多 SKU 图与后续模特图的唯一衣服真相源；`-back` 是背面商品图。
+- `main` 是模特主图，拼多多轮播主图与详情图来源。
+- `auxiliary/<style>-long.png` 是 `2:3` 拼多多商品长图。
+- 同名重跑会覆盖成品，旧图自动进 `.tmp/`。
 
-## 工作流
+上架时 `pdd-helper` 会导出到 `output/<slug>/pdd_ready/`：
 
-| 阶段 | 意图 | Skill | 输出 |
-| --- | --- | --- | --- |
-| 阶段 1 | 提取印花、分析正反面、提取核心元素生成左胸小印花 | `aionforge-print` | `refs/*` + `facts.print.placements` |
-| 阶段 2 | 针对 T 恤实拍底色调整适配印花颜色、合成正反面实拍商品图 | `aionforge-product` | `bg_white/<product>-<color>[-back].png` |
-| 阶段 3 | 模特锁脸换衣、锚点主图与正背面多姿势主图 | `aionforge-main` | `main/<product>-<color>-<pose>.png` |
-| 阶段 4 | 基于主图和商品图生成放大镜、三角度、分屏等详情图 | `aionforge-detail` | `detail/<product>-<color>-<detail-id>.png` |
+```text
+pdd_ready/
+  01_main/           # 800×800 轮播主图（全部导出，上架最多上传 10 张）
+  02_white_bg/       # 纯白 800×800 白底图
+  03_detail/         # 统一 750px 宽详情图（超 1500px 自动切分）
+  04_sku/            # 800×800 SKU 图
+  05_auxiliary/      # 镜像工作区 auxiliary/（通常只有 2:3 长图；1:1 白底图来自 02_white_bg/）
+  pdd_manifest.json
+  pdd_attributes.json
+  pdd_listing.json   # 上架数据包（标题、属性、价格、图片列表）
+```
 
-默认所有颜色都出；用户点名只出一个颜色时只跑该色。详情图同时复用 `main` 的锚点成片（`source`）与 `bg_white` 正背面商品图（`garment` / `garment_back`）。
+## 两个 Skill 的分工
+
+| Skill | 职责 | 产出 |
+| --- | --- | --- |
+| `aionforge` | 读印花 / 参考款图，锁事实，用工厂实拍底图纯 AI 重绘 | `meta.json`、`bg_white/`、`main/`、`auxiliary/` |
+| `pdd-helper` | 合规检测、尺寸适配、标题生成、上架参数确认、CDP 自动上传 | `pdd_ready/`、草稿箱或正式上架 |
+
+`aionforge` 不生成详情图，也不直接操作商家后台；详情页由 `pdd-helper` 用内置通用详情图与 `main/` 主图一键拼装。
+
+## 拼多多详情图策略
+
+`pdd_prepare.py prepare` 用 `--detail-mode {both,common,main}` 控制详情图来源，默认读取 `references/default-config.json` 顶层 `detail_mode`（默认 `both`）：
+
+| 模式 | 取图来源 |
+| --- | --- |
+| `both`（默认） | 工作区 `detail/` + `main/` 主图 + 内置通用详情图（按解析路径去重） |
+| `common` | 工作区 `detail/` + 内置通用详情图；两者都空时回退 `main/` 主图 |
+| `main` | 工作区 `detail/` + `main/` 主图 |
+
+详情图统一缩放到 `750px` 宽，单张超过 `1500px` 自动纵向切分，上架时最多上传 20 张。
 
 ## 常见问题
 
 **doctor 提示没有可用 Key**：Key 没被读到。环境变量方式要重启 Agent；`.env` 方式要确认文件在 Agent 的当前工作目录。
 
-**成品带素材站水印**：`logo/` 里的预览稿水印不会被当成图案的一部分。换有授权的无水印源文件再跑，不要把带水印的预览图直接上架。
+**成品带素材站水印**：换有授权的无水印源文件再跑，不要把带水印的预览图直接上架。
 
 **401 / 403**：Key 无效、过期，或账户没开通图片模型权限。
 
 **找不到 uv**：安装后重开终端，或把 `~/.local/bin` 加进 `PATH`。
 
-**中断了想续跑**：告诉 Agent 继续上次的任务。商品工作区、`facts.json`、`manifest.json` 都在 `output/<logo>/.forge/products/<product>/`，会沿用同一个 `product_dir` 接着出剩下的图。
+**中断了想续跑**：告诉 Agent 继续上次的任务，沿用同一个 `output/<slug>/` 目录接着出剩下的图。
 
-**想换 logo / 商品名**：重新跑 `forge product init`；已存在的 `facts.json` 不会被覆盖。
+**想换商品名 / slug**：换一个新的 `output/<slug>/` 目录重新生成即可。
+
+**上架时提示缺尺码 / 运费模板或价格**：`pdd-helper` 会先读取 `references/default-config.json`；为空时会询问你选择，不会擅自决定。
 
 **更新插件**：`npx skills update`；Claude Code 里 `/plugin marketplace update aionforge`；Grok 用 `grok plugin update aionforge`；Gemini 用 `gemini extensions update aionforge`。
 
@@ -211,82 +246,87 @@ output/
 | `QIANFAN_BASE_URL` | `https://qianfan.baidubce.com/v2` | 千帆接口地址 |
 | `AIONFORGE_IMAGE_MODEL` | 见上表 | 覆盖默认模型 |
 | `AIONFORGE_API_BASE` | — | 其它 OpenAI 兼容网关地址（仅 custom） |
-| `AIONFORGE_STORAGE_ROOT` | `.`（Agent 工作目录） | 数据目录 |
-| `AIONFORGE_LOG_LEVEL` | `INFO` | 日志级别 |
-| `AIONFORGE_LOG_FILE` | `logs/forge.log` | 日志文件（相对当前目录） |
 | `AIONFORGE_HTTP_TIMEOUT` | `120` | 图片接口超时秒数 |
 | `AIONFORGE_HTTP_RETRIES` | `2` | 断连 / 5xx 自动重试次数 |
 | `AIONFORGE_HTTP_BACKOFF` | `2` | 重试退避基数秒数（指数递增） |
 
 读取顺序：进程环境 > 当前目录 `.env` > Skill `.env`。一等供应商的专用 Base 优先于 `AIONFORGE_API_BASE`（后者只用于其它 OpenAI 兼容网关）。
 
-### forge CLI
+### 脚本命令
 
-Agent 会自动调用，一般不用手动跑。手动调用：`uv run --project skills/aionforge/scripts forge <命令>`
+Agent 会自动调用，一般不用手动跑。两个 Skill 的脚本都用 PEP 723 内联依赖，直接 `uv run`。
+以下命令以仓库根目录为当前目录；若 Skill 安装在 agent 的 skills 目录，请把 `skills/aionforge` / `skills/pdd-helper` 替换为本 Skill 目录的绝对路径。
 
-| 命令 | 作用 |
+```bash
+# 出图（aionforge）
+uv run skills/aionforge/scripts/forge.py doctor
+uv run skills/aionforge/scripts/forge.py catalog
+uv run skills/aionforge/scripts/forge.py edit --ref <图> --ref <图> --prompt "<提示词>" --out <输出.png> --aspect 1:1
+```
+
+| `forge.py` 命令 | 作用 |
 | --- | --- |
-| `forge doctor --json` | 检查配置、Key、连通性、日志与数据目录；`--deep` 真实 POST 一次出图 |
-| `forge product init --logo <logo> --product <product> --json` | 创建 logo 工作区、三个交付目录、商品工作区、facts 模板、manifest |
-| `forge cutout --input <印花稿> --product-dir <dir> --name <id> --ai --json` | 平面印花提取：模型清洗白底，本地生成透明通道到 `refs/` |
-| `forge extract-core-element --input <印花稿> --product-dir <dir> --name <id> --element-hint "<描述>" --json` | AI 提取一枚完整核心图标，输出 `refs/<id>.png`，带 `complete` / `margin_ratio` |
-| `forge print metrics --input <印花> --json` | 印花客观体检：比例、色数、细节密度、笔画、透明孔洞；不写文件 |
-| `forge print adapt --print <印花> --garment <成衣> --product-dir <dir> --name <id> --json` | 按成衣底色重映射印花颜色，返回对比度与颜色映射 |
-| `forge composite --product-dir <dir> --placement <id> --color <color> --garment <成衣> --name <id> --json` | 按 facts 里的 placement 与颜色合成到成衣实拍；也可显式传 `--print` / `--x` / `--y` / `--width` / `--ink` |
-| `forge generate --product-dir <dir> --bucket <bucket> --prompt-file <txt> --ref <图> --name <id> --json` | prompt + 参考图 → 一张成品，落到 `bg_white` / `main` / `detail` |
-| `forge verify --image <图> --ratio 1:1 --white-bg --json` | 校验尺寸、比例、白底、印花透明通道与碎点 |
-| `forge prompt check --file <txt> --facts <facts.json> --json` | 检查 Hex、图序号、VISIBLE_TEXT_BLOCK、印花原文 |
+| `doctor` | 检查当前图片模型供应商配置与工厂素材目录 |
+| `catalog` | 列出内置工厂实拍底图款式与颜色 |
+| `edit` | 多图参考编辑并落盘，`--aspect` 支持 `1:1` / `2:3` / `3:2` |
 
-完整参数见 [`references/tools/index.md`](skills/aionforge/references/tools/index.md)；全局调用方式、JSON 信封与 bucket / store 规则见 [`references/cli.md`](skills/aionforge/references/cli.md)。
+```bash
+# 上架（pdd-helper）
+uv run skills/pdd-helper/scripts/pdd_prepare.py check <工作区或图片目录>
+uv run skills/pdd-helper/scripts/pdd_prepare.py prepare <工作区或图片目录>
+uv run skills/pdd-helper/scripts/pdd_prepare.py generate-title <工作区目录>
+uv run skills/pdd-helper/scripts/pdd_prepare.py check-title "<最终标题>"
+uv run --with websockets python skills/pdd-helper/scripts/pdd_cdp_publish.py check-cdp
+uv run --with websockets python skills/pdd-helper/scripts/pdd_cdp_publish.py run <pdd_ready>/pdd_listing.json --mode draft
+```
+
+详细流程见 [`skills/aionforge/SKILL.md`](skills/aionforge/SKILL.md) 与 [`skills/pdd-helper/SKILL.md`](skills/pdd-helper/SKILL.md)。
 
 ### 项目结构
 
-```
+```text
 .claude-plugin/
   plugin.json             # Claude Code / Grok Build 插件清单
   marketplace.json        # 插件市场目录
 .codex-plugin/
   plugin.json             # Codex 插件清单
-.agents/plugins/
-  marketplace.json        # Codex 插件市场目录
-plugin.json               # 通用 Agent Plugins 清单（Codex 新格式）
+.agents/skills/
+  aionforge -> ../../skills/aionforge
+  pdd-helper -> ../../skills/pdd-helper
+plugin.json               # 通用 Agent Plugins 清单
 .cursor-plugin/
   plugin.json             # Cursor 插件清单（上架 Cursor 市场用）
 gemini-extension.json     # Gemini CLI 扩展清单，上下文入口 GEMINI.md
 scripts/
+  pre-commit              # 提交前 Ruff 检查
   bump-version.sh         # 统一修改版本号
 skills/
-  aionforge/              # 入口：路由、契约、工具卡、共享 Prompt、forge CLI
-    SKILL.md
+  aionforge/
+    SKILL.md              # 入口：四步闭环 + Prompt 与质检
     .env.example
-    evals/
-    references/
-      contracts/          # 目录 / facts / 参考图角色 / 流程依赖
-      tools/              # 每个 forge 命令一张工具卡
-      print/              # 正反面、核心图标、撞色适配规则
-      prompts/            # Prompt 模板
-      catalog/            # 姿势、平台字体与配色
-    scripts/              # forge CLI（uv 项目）
-  aionforge-print/        # 阶段 1：印花提取、正反面分析、左胸核心小标
-  aionforge-product/      # 阶段 2：T 恤实拍底色冲突适配、正反面合成
-  aionforge-main/         # 阶段 3：模特锁脸换衣 + 正背面多姿势主图
-  aionforge-detail/       # 阶段 4：基于主图与商品图生成详情卖点图
+    assets/factory/       # 内置工厂实拍底图（short / long）
+    references/prompts.md # 白底图 / 主图 / 长图 Prompt 模板与质检清单
+    scripts/forge.py      # doctor / catalog / edit（PEP 723）
+  pdd-helper/
+    SKILL.md              # 拼多多上架五步流程
+    assets/detail/        # 内置通用详情图（common / short / long）
+    references/           # 平台规则、MMS 流程、默认配置
+    scripts/pdd_prepare.py        # 合规检测 / 适配 / 标题（PEP 723）
+    scripts/pdd_cdp_publish.py    # CDP 长连接自动上架（PEP 723）
 ```
-
-入口 Skill `aionforge` 先定 logo / 商品、锁事实，再按阶段调度对应的 `aionforge-*` 流程。流程 Skill 严格遵循「思考 → 事实锁定 → 生成 → 检查」四步闭环；命令参数在 `references/tools/` 的工具卡里，共享资料和 `forge` 只放在入口目录。
 
 ## 开发
 
 ```bash
-cd skills/aionforge/scripts
-uv sync
-uv run pytest -q
-uv run ruff check .
+# 全量测试
+uv run --with pytest --with httpx --with pillow --with websockets \
+  python -m pytest skills/aionforge/scripts/tests skills/pdd-helper/scripts/tests -v
+
+# Ruff 规范检查
+uv run --with ruff ruff check skills/aionforge/scripts skills/pdd-helper/scripts
 
 # 校验 SKILL.md 是否符合 Agent Skills 规范（在仓库根目录）
-cd ../..
-for d in skills/aionforge skills/aionforge-print skills/aionforge-product \
-  skills/aionforge-main skills/aionforge-detail; do
+for d in skills/aionforge skills/pdd-helper; do
   npx -y skills-ref validate "$d"
 done
 ```
@@ -295,7 +335,7 @@ done
 
 ```bash
 scripts/bump-version.sh            # 查看各清单当前版本是否一致
-scripts/bump-version.sh X.Y.Z      # 统一改版本号并刷新 uv.lock
+scripts/bump-version.sh X.Y.Z      # 统一改版本号
 git commit -am "chore: release vX.Y.Z" && git tag -a vX.Y.Z -m vX.Y.Z && git push --follow-tags
 git archive --format=zip -o dist/skills.zip HEAD:skills
 gh release create vX.Y.Z dist/skills.zip --title vX.Y.Z --generate-notes

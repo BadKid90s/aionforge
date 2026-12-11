@@ -1,7 +1,7 @@
 {
   "name": "aionforge",
   "version": "0.3.1",
-  "description": "T 恤印花电商 AI 出图 Skill 包：印花提取 / 正反面分析与左胸小标 / 实拍撞色适配与合成 / 模特主图 / 详情图",
+  "description": "内置工厂实拍纯 AI 重绘生图 + 拼多多自动上架 Skill 包：把印花或参考款图重绘为白底商品图、模特主图与商品长图，并一键合规检测、生成拼多多高权重标题、自动上传主图与通用详情图到商家后台保存草稿或正式上架。",
   "author": {
     "name": "BadKid90s",
     "url": "https://github.com/BadKid90s"
@@ -13,13 +13,13 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "AionForge 女装出图",
-    "shortDescription": "女装电商图的看图分析、Prompt、生成与质检",
-    "longDescription": "把衣服照片、模特照片或印花交给 Agent：锁定商品细节、写出图计划、逐张生成并质检。覆盖印花提取、印花合成、模特换衣、多机位裂变，以及拼多多 / 淘宝 / 京东 / 抖音 / Amazon 主图 + 详情整套上架图。",
+    "shortDescription": "工厂实拍纯 AI 出图 + 拼多多自动上架",
+    "longDescription": "内置工厂实拍底图的纯 AI 重绘出图：把印花图或参考款图重绘为白底商品图、模特主图与 2:3 商品长图；再用 pdd-helper 一键合规检测、生成拼多多高权重标题、自动上传主图、白底图、SKU 图与通用详情图到商家后台，保存草稿或正式上架。",
     "developerName": "BadKid90s",
     "category": "Productivity",
     "capabilities": ["Interactive", "Read", "Write"],
     "defaultPrompt": [
-      "这件吊带出一套拼多多主图",
+      "这件短袖出一套拼多多主图",
       "把这件成衣穿到这个模特身上"
     ],
     "websiteURL": "https://github.com/BadKid90s/aionforge"
