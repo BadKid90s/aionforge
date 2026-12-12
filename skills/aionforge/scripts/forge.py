@@ -595,9 +595,18 @@ def _split(raw: str | None) -> list[str]:
     return [part.strip() for part in (raw or "").replace("，", ",").split(",") if part.strip()]
 
 
-def white_prompt(style: dict[str, Any], color: str, side: str, *, mode: str, has_print: bool) -> str:
-    """白底商品图 Prompt（对应 references/prompts.md 第 1 节）。"""
-    garment = f"{style['cut'] or style['name']}，{color}色"
+def white_prompt(
+    style: dict[str, Any],
+    color: str,
+    side: str,
+    *,
+    mode: str,
+    has_print: bool,
+    is_dark: bool = False,
+) -> str:
+    """白底商品图草稿 Prompt（对应 references/prompts.md 第 1 节）。"""
+    fabric = f"，{style['fabric']}" if style.get("fabric") else ""
+    garment = f"{style['cut'] or style['name']}{fabric}，{color}色"
     tail = (
         "纯白背景 #FFFFFF，无投影、无渐变、无衣架、无模特、无多余衣物与背景杂物；"
         f"电商白底商品图，衣服{'背面' if side == 'back' else '正面'}朝向镜头，居中铺满 1:1 画面。"
@@ -611,7 +620,7 @@ def white_prompt(style: dict[str, Any], color: str, side: str, *, mode: str, has
             f"第 1 张参考图是工厂实拍底图，它决定这件衣服的全部物理事实：{garment}。"
             f"这一面是素面，严禁添加任何印花、文字或 logo。{lock}{tail}"
         )
-    where = _PLACEMENT_TEXT[side]
+    where = (style.get("print_area") or {}).get(side) or _PLACEMENT_TEXT[side]
     if mode == "reference":
         source = (
             "第 2 张参考图只作为印花/风格参考：提取它的印花图案、文字、配色与图案布局，其余信息全部忽略；"
@@ -623,9 +632,13 @@ def white_prompt(style: dict[str, Any], color: str, side: str, *, mode: str, has
             "第 2 张参考图是印花素材，只取它的图案、文字、配色与构图比例，"
             f"把印花干净地印在{where}，位置与大小按第 2 张的构图还原。"
         )
+    ink = (
+        "当前为深色底，印花必须使用高对比浅色/白色墨层保证清晰可见；"
+        if is_dark
+        else "当前为浅色底，印花使用原色墨层，色彩饱满不发灰；"
+    )
     return (
-        f"第 1 张参考图是工厂实拍底图，它决定这件衣服的全部物理事实：{garment}。{source}{lock}"
-        "印花深浅色自适应：深色底用高对比浅色/白色墨层，浅色底用原色墨层；"
+        f"第 1 张参考图是工厂实拍底图，它决定这件衣服的全部物理事实：{garment}。{source}{lock}{ink}"
         "图案与文字必须清晰、边缘锐利、无错字、无变形、无镜像、无重影，像真实丝网/直喷印在面料上，无贴纸感。"
         f"{tail}"
     )
@@ -634,7 +647,7 @@ def white_prompt(style: dict[str, Any], color: str, side: str, *, mode: str, has
 def model_prompt(
     style: dict[str, Any], color: str, pose: str, *, has_back: bool, has_model: bool
 ) -> str:
-    """模特主图 Prompt（对应 references/prompts.md 第 2 节）。"""
+    """模特主图草稿 Prompt（对应 references/prompts.md 第 2 节）。"""
     garment = f"{style['name']}，{color}色，{style['cut'] or style['name']}"
     parts = [
         f"第 1 张参考图是已通过质检的白底商品图（正面），它是本图衣服的唯一真相源：{garment}。",
@@ -670,6 +683,7 @@ def plan_white_jobs(
     jobs: list[dict[str, Any]] = []
     for color in colors:
         entry = _color_entry(style, color)
+        is_dark = bool(entry.get("is_dark"))
         sides = [("front", front_print, "")]
         if back_print:
             sides.append(("back", back_print, "-back"))
@@ -677,15 +691,24 @@ def plan_white_jobs(
             factory = entry.get(side)
             if not factory:
                 raise ConfigError(f"{style['id']}/{color} 缺少工厂 {side} 底图")
-            refs = [Path(factory)] + ([print_ref] if print_ref else [])
+            refs = [str(Path(factory).resolve())]
+            if print_ref:
+                refs.append(str(print_ref.resolve()))
+            out = (workdir / "bg_white" / f"{style['id']}-{color}{suffix}.png").resolve()
             jobs.append(
                 {
+                    "id": f"white-{color}-{side}",
                     "kind": "bg_white",
                     "color": color,
                     "side": side,
+                    "is_dark": is_dark,
+                    "aspect": "1:1",
                     "refs": refs,
-                    "out": workdir / "bg_white" / f"{style['id']}-{color}{suffix}.png",
-                    "prompt": white_prompt(style, color, side, mode=mode, has_print=bool(print_ref)),
+                    "out": str(out),
+                    "prompt": white_prompt(
+                        style, color, side, mode=mode, has_print=bool(print_ref), is_dark=is_dark
+                    ),
+                    "status": "pending",
                 }
             )
     return jobs
@@ -730,19 +753,27 @@ def plan_model_jobs(
         name = f"{style['id']}-{color}-hero"
         if per_color[color] > 1:
             name += f"-{seen[color]}"
-        front = workdir / "bg_white" / f"{style['id']}-{color}.png"
-        back = workdir / "bg_white" / f"{style['id']}-{color}-back.png"
-        refs = [front] + ([back] if back.is_file() else []) + ([model_ref] if model_ref else [])
+        front = (workdir / "bg_white" / f"{style['id']}-{color}.png").resolve()
+        back = (workdir / "bg_white" / f"{style['id']}-{color}-back.png").resolve()
+        refs = [str(front)]
+        if back.is_file():
+            refs.append(str(back))
+        if model_ref:
+            refs.append(str(model_ref.resolve()))
+        out = (workdir / "main" / f"{name}.png").resolve()
         jobs.append(
             {
+                "id": f"model-{color}-{seen[color]}",
                 "kind": "main",
                 "color": color,
                 "pose": pose,
+                "aspect": "1:1",
                 "refs": refs,
-                "out": workdir / "main" / f"{name}.png",
+                "out": str(out),
                 "prompt": model_prompt(
                     style, color, pose, has_back=back.is_file(), has_model=model_ref is not None
                 ),
+                "status": "pending",
             }
         )
     return jobs
@@ -761,61 +792,47 @@ async def run_jobs(
 
     async def one(job: dict[str, Any]) -> dict[str, Any]:
         prompt = f"{job['prompt']}{extra}"
-        summary = {k: job[k] for k in ("kind", "color", "side", "pose") if k in job}
-        summary.update(out=str(job["out"]), refs=[str(p) for p in job["refs"]], prompt=prompt)
+        aspect = str(job.get("aspect") or "1:1")
+        refs = [Path(p) for p in job["refs"]]
+        out = Path(job["out"])
+        summary = {k: job[k] for k in ("id", "kind", "color", "side", "pose") if k in job}
+        summary.update(aspect=aspect, out=str(out), refs=[str(p) for p in refs], prompt=prompt)
         async with sem:
             try:
-                await edit_image(
-                    cfg, prompt, job["refs"], job["out"], aspect="1:1", backup_dir=backup_dir
-                )
-                summary["ok"] = True
+                await edit_image(cfg, prompt, refs, out, aspect=aspect, backup_dir=backup_dir)
+                summary.update(ok=True, status="done")
             except (ConfigError, RuntimeError) as exc:
-                summary.update(ok=False, error=str(exc))
+                summary.update(ok=False, status="failed", error=str(exc))
         return summary
 
     return list(await asyncio.gather(*(one(job) for job in jobs)))
 
 
-def _job_view(job: dict[str, Any]) -> dict[str, Any]:
-    view = {k: v for k, v in job.items() if k not in ("refs", "out")}
-    view.update(out=str(job["out"]), refs=[str(p) for p in job["refs"]])
-    return view
+def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def _finish(jobs: list[dict[str, Any]], args: argparse.Namespace, workdir: Path) -> int:
-    if args.dry_run:
-        print(json.dumps({"dry_run": True, "jobs": [_job_view(j) for j in jobs]}, ensure_ascii=False, indent=2))
-        return 0
-    extra = f" {args.extra.strip()}" if args.extra else ""
-    results = asyncio.run(
-        run_jobs(
-            load_image_config(),
-            jobs,
-            backup_dir=workdir / ".tmp",
-            concurrency=args.concurrency,
-            extra=extra,
-        )
-    )
-    failed = [r for r in results if not r["ok"]]
-    print(json.dumps({"ok": not failed, "results": results}, ensure_ascii=False, indent=2))
-    return 2 if failed else 0
+def _cmd_kit_plan(args: argparse.Namespace) -> int:
+    workdir = (Path(args.out_root) / args.slug).resolve()
+    plan_path = Path(args.plan_out).resolve() if args.plan_out else workdir / f"plan.{args.stage}.json"
 
+    if args.stage == "white":
+        if not args.style:
+            raise ConfigError("white 阶段必须指定 --style（如 short / long）")
+        front = Path(args.front) if args.front else None
+        back = Path(args.back) if args.back else None
+        if not front and not back:
+            raise ConfigError("至少提供 --front 或 --back 印花图之一")
+        for ref in (front, back, Path(args.model_ref) if args.model_ref else None):
+            if ref and not ref.is_file():
+                raise ConfigError(f"参考图不存在: {ref}")
+        colors = _split(args.colors)
+        if not colors:
+            raise ConfigError("请用 --colors 指定要出的颜色（如 白,黑）")
+        style = _style_entry(args.style)
+        jobs = plan_white_jobs(style, colors, workdir, front_print=front, back_print=back, mode=args.mode)
 
-def _cmd_kit_white(args: argparse.Namespace) -> int:
-    front = Path(args.front) if args.front else None
-    back = Path(args.back) if args.back else None
-    if not front and not back:
-        raise ConfigError("至少提供 --front 或 --back 印花图之一")
-    for ref in (front, back, Path(args.model_ref) if args.model_ref else None):
-        if ref and not ref.is_file():
-            raise ConfigError(f"参考图不存在: {ref}")
-    colors = _split(args.colors)
-    if not colors:
-        raise ConfigError("请用 --colors 指定要出的颜色（如 白,黑）")
-    style = _style_entry(args.style)
-    workdir = Path(args.out_root) / args.slug
-    jobs = plan_white_jobs(style, colors, workdir, front_print=front, back_print=back, mode=args.mode)
-    if not args.dry_run:
         meta_path = workdir / "meta.json"
         meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
         hero = args.hero_color or meta.get("hero_color") or colors[0]
@@ -835,29 +852,121 @@ def _cmd_kit_white(args: argparse.Namespace) -> int:
                 "back": str(back.resolve()) if back else None,
             },
         )
-        meta_path.parent.mkdir(parents=True, exist_ok=True)
-        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return _finish(jobs, args, workdir)
+        _write_json(meta_path, meta)
+        plan = {
+            "version": 1,
+            "stage": "white",
+            "slug": args.slug,
+            "workdir": str(workdir),
+            "style": style["id"],
+            "jobs": jobs,
+        }
+    else:
+        meta_path = workdir / "meta.json"
+        if not meta_path.is_file():
+            raise ConfigError(f"未找到 {meta_path}，请先运行 kit plan --stage white")
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        style = _style_entry(args.style or meta["style"])
+        colors = _split(args.colors) or [meta.get("hero_color") or meta["colors"][0]]
+        shots = plan_model_shots(colors, args.count, args.shot or [])
+        model_ref = args.model_ref or meta.get("model_ref")
+        model_path = Path(model_ref) if model_ref else None
+        if model_path and not model_path.is_file():
+            raise ConfigError(f"模特参考图不存在: {model_path}")
+        jobs = plan_model_jobs(style, shots, workdir, model_ref=model_path)
+        missing = sorted({j["refs"][0] for j in jobs if not Path(j["refs"][0]).is_file()})
+        if missing and not args.allow_missing:
+            raise ConfigError(
+                f"缺少白底图，请先完成 white 阶段并通过质检（或加 --allow-missing）: {', '.join(missing)}"
+            )
+        plan = {
+            "version": 1,
+            "stage": "model",
+            "slug": args.slug,
+            "workdir": str(workdir),
+            "style": style["id"],
+            "jobs": jobs,
+        }
+
+    _write_json(plan_path, plan)
+    print(json.dumps({"plan_path": str(plan_path), **plan}, ensure_ascii=False, indent=2))
+    return 0
 
 
-def _cmd_kit_model(args: argparse.Namespace) -> int:
-    workdir = Path(args.out_root) / args.slug
-    meta_path = workdir / "meta.json"
-    if not meta_path.is_file():
-        raise ConfigError(f"未找到 {meta_path}，请先运行 kit white")
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    style = _style_entry(meta["style"])
-    colors = _split(args.colors) or [meta.get("hero_color") or meta["colors"][0]]
-    shots = plan_model_shots(colors, args.count, args.shot or [])
-    model_ref = args.model_ref or meta.get("model_ref")
-    model_path = Path(model_ref) if model_ref else None
-    if model_path and not model_path.is_file():
-        raise ConfigError(f"模特参考图不存在: {model_path}")
-    jobs = plan_model_jobs(style, shots, workdir, model_ref=model_path)
-    missing = sorted({str(j["refs"][0]) for j in jobs if not j["refs"][0].is_file()})
-    if missing and not args.dry_run:
-        raise ConfigError(f"缺少白底图，请先运行 kit white 并通过质检: {', '.join(missing)}")
-    return _finish(jobs, args, workdir)
+def _cmd_kit_run(args: argparse.Namespace) -> int:
+    plan_path = Path(args.plan).resolve()
+    if not plan_path.is_file():
+        raise ConfigError(f"计划文件不存在: {plan_path}")
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"无法解析计划文件 {plan_path}: {exc}") from exc
+
+    all_jobs: list[dict[str, Any]] = list(plan.get("jobs") or [])
+    only_ids = _split(args.only)
+    if only_ids:
+        by_id = {str(j.get("id")): j for j in all_jobs}
+        unknown = [jid for jid in only_ids if jid not in by_id]
+        if unknown:
+            raise ConfigError(f"计划中不存在这些任务 ID: {', '.join(unknown)}")
+        selected = [by_id[jid] for jid in only_ids]
+    elif args.force:
+        selected = all_jobs
+    else:
+        selected = [j for j in all_jobs if j.get("status") != "done"]
+
+    if args.dry_run:
+        print(
+            json.dumps(
+                {"dry_run": True, "plan": str(plan_path), "jobs": selected},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    if not selected:
+        print(
+            json.dumps(
+                {"ok": True, "plan": str(plan_path), "results": [], "skipped_all": True},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    workdir = Path(plan["workdir"]) if plan.get("workdir") else plan_path.parent
+    extra = f" {args.extra.strip()}" if args.extra else ""
+    results = asyncio.run(
+        run_jobs(
+            load_image_config(),
+            selected,
+            backup_dir=workdir / ".tmp",
+            concurrency=args.concurrency,
+            extra=extra,
+        )
+    )
+    by_id_result = {r.get("id"): r for r in results if r.get("id") is not None}
+    for job in all_jobs:
+        res = by_id_result.get(job.get("id"))
+        if res is None:
+            continue
+        job["status"] = res["status"]
+        if res["ok"]:
+            job.pop("error", None)
+        else:
+            job["error"] = res.get("error", "")
+    _write_json(plan_path, plan)
+
+    failed = [r for r in results if not r["ok"]]
+    print(
+        json.dumps(
+            {"ok": not failed, "plan": str(plan_path), "results": results},
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 2 if failed else 0
 
 
 def _cmd_doctor(_: argparse.Namespace) -> int:
@@ -923,35 +1032,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_edit.add_argument("--backup-dir", default=None, help="覆盖同名文件前的备份目录（默认 <out>/../.tmp）")
     p_edit.set_defaults(func=_cmd_edit)
 
-    p_kit = sub.add_parser("kit", help="印花图 + 模特图一键出整套商品图（分 white / model 两阶段）")
+    p_kit = sub.add_parser("kit", help="套件出图：plan 生成草稿 plan.json，run 并发执行")
     kit_sub = p_kit.add_subparsers(dest="kit_command", required=True)
 
-    def common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--slug", required=True, help="交付目录名（小写 ASCII 短横线）")
-        p.add_argument("--out-root", default="output", help="交付根目录（默认 output）")
-        p.add_argument("--concurrency", type=int, default=3, help="并发出图数（默认 3）")
-        p.add_argument("--extra", default="", help="追加到每条 Prompt 末尾的加强要求（重跑时用）")
-        p.add_argument("--dry-run", action="store_true", help="只打印出图计划与 Prompt，不调用模型")
+    p_plan = kit_sub.add_parser("plan", help="生成 white / model 阶段草稿 plan.<stage>.json（不调用模型）")
+    p_plan.add_argument("--stage", required=True, choices=["white", "model"], help="出图阶段")
+    p_plan.add_argument("--slug", required=True, help="交付目录名（小写 ASCII 短横线）")
+    p_plan.add_argument("--out-root", default="output", help="交付根目录（默认 output）")
+    p_plan.add_argument("--plan-out", default=None, help="计划文件输出路径（默认 <workdir>/plan.<stage>.json）")
+    p_plan.add_argument("--style", default=None, help="款式 ID（short / long；white 阶段必填）")
+    p_plan.add_argument("--colors", default=None, help="颜色列表，逗号分隔（如 白,黑）")
+    p_plan.add_argument("--front", default=None, help="正面印花图或参考款图（white 阶段）")
+    p_plan.add_argument("--back", default=None, help="背面印花图（white 阶段）")
+    p_plan.add_argument("--mode", default="print", choices=["print", "reference"], help="print=印花图；reference=参考成衣图")
+    p_plan.add_argument("--hero-color", default=None, help="主推色（默认第一个颜色）")
+    p_plan.add_argument("--model-ref", default=None, help="模特参考图路径")
+    p_plan.add_argument("--keywords", default=None, help="印花/风格关键词，逗号分隔")
+    p_plan.add_argument("--count", type=int, default=1, help="模特图张数（model 阶段，默认 1）")
+    p_plan.add_argument("--shot", action="append", help="逐张指定「颜色[:姿势]」（model 阶段，优先于 --count）")
+    p_plan.add_argument("--allow-missing", action="store_true", help="model 阶段允许白底图尚未生成时先出草稿")
+    p_plan.set_defaults(func=_cmd_kit_plan)
 
-    p_white = kit_sub.add_parser("white", help="阶段 1：各颜色白底商品图 bg_white/，并写 meta.json")
-    common(p_white)
-    p_white.add_argument("--style", required=True, help="款式 ID（short / long）")
-    p_white.add_argument("--colors", required=True, help="颜色列表，逗号分隔（如 白,黑）")
-    p_white.add_argument("--front", default=None, help="正面印花图（或参考款图）")
-    p_white.add_argument("--back", default=None, help="背面印花图（有背面印花时）")
-    p_white.add_argument("--mode", default="print", choices=["print", "reference"], help="print=印花图；reference=参考成衣图")
-    p_white.add_argument("--hero-color", default=None, help="主推色（默认第一个颜色）")
-    p_white.add_argument("--model-ref", default=None, help="模特参考图，写入 meta.json 供 kit model 使用")
-    p_white.add_argument("--keywords", default=None, help="印花/风格关键词，逗号分隔")
-    p_white.set_defaults(func=_cmd_kit_white)
-
-    p_model = kit_sub.add_parser("model", help="阶段 2：基于已过检 bg_white/ 出模特主图 main/")
-    common(p_model)
-    p_model.add_argument("--count", type=int, default=1, help="模特图张数（默认 1）")
-    p_model.add_argument("--colors", default=None, help="模特图轮换的颜色，逗号分隔（默认主推色）")
-    p_model.add_argument("--shot", action="append", help="逐张指定「颜色[:姿势]」，可多次传入，优先于 --count")
-    p_model.add_argument("--model-ref", default=None, help="模特参考图（默认读 meta.json）")
-    p_model.set_defaults(func=_cmd_kit_model)
+    p_run = kit_sub.add_parser("run", help="执行 plan.json 中的出图任务并写回状态")
+    p_run.add_argument("--plan", required=True, help="计划文件路径（如 output/<slug>/plan.white.json）")
+    p_run.add_argument("--only", default=None, help="只执行指定任务 ID，逗号分隔（忽略已完成状态）")
+    p_run.add_argument("--force", action="store_true", help="强制重跑计划中的全部任务")
+    p_run.add_argument("--concurrency", type=int, default=3, help="并发出图数（默认 3）")
+    p_run.add_argument("--extra", default="", help="追加到每条 Prompt 末尾的加强要求（重跑时用）")
+    p_run.add_argument("--dry-run", action="store_true", help="只打印将执行的任务，不调用模型")
+    p_run.set_defaults(func=_cmd_kit_run)
     return parser
 
 

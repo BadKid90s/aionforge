@@ -293,7 +293,7 @@ def test_plan_model_shots_supports_count_rotation_and_explicit_shots() -> None:
         forge.plan_model_shots(["白"], 0, [])
 
 
-def test_kit_white_then_model_end_to_end(
+def test_kit_plan_edit_then_run_white_and_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     forge = _load_forge()
@@ -303,10 +303,10 @@ def test_kit_white_then_model_end_to_end(
     for p in (front, back, model):
         p.write_bytes(TINY_PNG)
 
-    calls: list[tuple[str, list[str], str]] = []
+    calls: list[tuple[str, list[str], str, str | None]] = []
 
     async def fake_edit(cfg, prompt, refs, output, *, aspect=None, backup_dir=None):
-        calls.append((prompt, [Path(r).name for r in refs], str(output)))
+        calls.append((prompt, [Path(r).name for r in refs], str(output), aspect))
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(TINY_PNG)
         return {}
@@ -316,39 +316,139 @@ def test_kit_white_then_model_end_to_end(
     root = tmp_path / "output"
 
     code = forge.main(
-        ["kit", "white", "--slug", "demo", "--out-root", str(root), "--style", "short",
-         "--colors", "白,黑", "--front", str(front), "--back", str(back), "--model-ref", str(model)]
+        [
+            "kit", "plan", "--stage", "white",
+            "--slug", "demo", "--out-root", str(root),
+            "--style", "short", "--colors", "白,黑",
+            "--front", str(front), "--back", str(back), "--model-ref", str(model),
+        ]
     )
     assert code == 0
+    assert calls == []
     meta = json.loads((root / "demo" / "meta.json").read_text(encoding="utf-8"))
     assert meta["colors"] == ["白", "黑"] and meta["hero_color"] == "白"
     assert meta["print_placement"] == "both" and meta["has_back_print"] is True
-    outs = sorted(Path(o).name for _, _, o in calls)
+
+    white_plan_path = root / "demo" / "plan.white.json"
+    white_plan = json.loads(white_plan_path.read_text(encoding="utf-8"))
+    assert len(white_plan["jobs"]) == 4
+    assert white_plan["jobs"][0]["status"] == "pending"
+
+    white_plan["jobs"][0]["prompt"] = "AGENT_REFINED_PROMPT"
+    white_plan_path.write_text(json.dumps(white_plan, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    capsys.readouterr()
+    code = forge.main(["kit", "run", "--plan", str(white_plan_path)])
+    assert code == 0
+    assert any(p == "AGENT_REFINED_PROMPT" for p, _, _, _ in calls)
+    outs = sorted(Path(o).name for _, _, o, _ in calls)
     assert outs == ["short-白-back.png", "short-白.png", "short-黑-back.png", "short-黑.png"]
+    updated_plan = json.loads(white_plan_path.read_text(encoding="utf-8"))
+    assert all(j["status"] == "done" for j in updated_plan["jobs"])
 
     calls.clear()
-    capsys.readouterr()
+    target_id = updated_plan["jobs"][0]["id"]
+    code = forge.main(["kit", "run", "--plan", str(white_plan_path), "--only", target_id, "--extra", "加强袖口"])
+    assert code == 0
+    assert len(calls) == 1
+    assert calls[0][0].endswith("加强袖口")
+
+    calls.clear()
     code = forge.main(
-        ["kit", "model", "--slug", "demo", "--out-root", str(root), "--count", "3", "--colors", "白,黑"]
+        [
+            "kit", "plan", "--stage", "model",
+            "--slug", "demo", "--out-root", str(root),
+            "--count", "3", "--colors", "白,黑",
+        ]
     )
     assert code == 0
-    outs = sorted(Path(o).name for _, _, o in calls)
-    assert outs == ["short-白-hero-1.png", "short-白-hero-2.png", "short-黑-hero.png"]
-    for prompt, refs, _ in calls:
+    model_plan_path = root / "demo" / "plan.model.json"
+    model_plan = json.loads(model_plan_path.read_text(encoding="utf-8"))
+    assert sorted(Path(j["out"]).name for j in model_plan["jobs"]) == [
+        "short-白-hero-1.png",
+        "short-白-hero-2.png",
+        "short-黑-hero.png",
+    ]
+    capsys.readouterr()
+    code = forge.main(["kit", "run", "--plan", str(model_plan_path)])
+    assert code == 0
+    assert len(calls) == 3
+    for prompt, refs, _, aspect in calls:
         assert refs[-1] == "model.png" and len(refs) == 3
+        assert aspect == "1:1"
         assert "模特参考图" in prompt
     assert json.loads(capsys.readouterr().out)["ok"] is True
 
 
-def test_kit_model_requires_white_images(tmp_path: Path) -> None:
+def test_kit_run_honors_per_job_aspect_and_skips_done_without_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    forge = _load_forge()
+    ref = tmp_path / "ref.png"
+    ref.write_bytes(TINY_PNG)
+    seen: list[tuple[str, str | None]] = []
+
+    async def fake_edit(cfg, prompt, refs, output, *, aspect=None, backup_dir=None):
+        seen.append((Path(output).name, aspect))
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(TINY_PNG)
+        return {}
+
+    monkeypatch.setattr(forge, "edit_image", fake_edit)
+    monkeypatch.setattr(forge, "load_image_config", lambda *a, **k: None)
+
+    plan_path = tmp_path / "plan.long.json"
+    plan_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "stage": "long",
+                "slug": "demo",
+                "workdir": str(tmp_path),
+                "jobs": [
+                    {
+                        "id": "done-job",
+                        "kind": "long",
+                        "aspect": "2:3",
+                        "refs": [str(ref)],
+                        "out": str(tmp_path / "skip.png"),
+                        "prompt": "skip",
+                        "status": "done",
+                    },
+                    {
+                        "id": "long-short-白",
+                        "kind": "long",
+                        "aspect": "2:3",
+                        "refs": [str(ref)],
+                        "out": str(tmp_path / "short-long.png"),
+                        "prompt": "pdd long",
+                        "status": "pending",
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    code = forge.main(["kit", "run", "--plan", str(plan_path)])
+    assert code == 0
+    assert seen == [("short-long.png", "2:3")]
+
+
+def test_kit_plan_model_requires_white_images_unless_allow_missing(tmp_path: Path) -> None:
     forge = _load_forge()
     workdir = tmp_path / "demo"
     workdir.mkdir()
     (workdir / "meta.json").write_text(
         json.dumps({"style": "short", "colors": ["白"], "hero_color": "白"}), encoding="utf-8"
     )
-    code = forge.main(["kit", "model", "--slug", "demo", "--out-root", str(tmp_path)])
-    assert code == 2
+    assert forge.main(["kit", "plan", "--stage", "model", "--slug", "demo", "--out-root", str(tmp_path)]) == 2
+    assert (
+        forge.main(
+            ["kit", "plan", "--stage", "model", "--slug", "demo", "--out-root", str(tmp_path), "--allow-missing"]
+        )
+        == 0
+    )
 
 
 def test_merge_env_reads_user_config_between_cwd_and_skill(
