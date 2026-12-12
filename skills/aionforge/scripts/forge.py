@@ -26,6 +26,7 @@ import httpx
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_FACTORY_DIR = SKILL_DIR / "assets" / "factory"
+DEFAULT_MODELS_DIR = SKILL_DIR / "assets" / "models"
 USER_ENV_PATH = Path.home() / ".config" / "aionforge" / ".env"
 
 CUSTOM = "custom"
@@ -275,6 +276,47 @@ def discover_catalog(
     if style and not styles:
         raise ConfigError(f"未在 {factory_dir} 中找到款式: {style}")
     return {"factory_dir": str(factory_dir.resolve()), "styles": styles}
+
+
+def _find_model_image(model_dir: Path, model_id: str) -> str | None:
+    preferred = _find_side_image(model_dir, ("ref", "front", "portrait", model_id))
+    if preferred:
+        return preferred
+    for candidate in sorted(model_dir.iterdir()):
+        if candidate.is_file() and candidate.suffix.lower() in _IMAGE_EXTS:
+            return str(candidate.resolve())
+    return None
+
+
+def discover_models(
+    models_dir: Path = DEFAULT_MODELS_DIR, model_id: str | None = None
+) -> dict[str, Any]:
+    if not models_dir.is_dir():
+        raise ConfigError(f"内置模特素材目录不存在: {models_dir}")
+    entries: list[dict[str, Any]] = []
+    all_ids: list[str] = []
+    for model_dir in sorted(
+        p for p in models_dir.iterdir() if p.is_dir() and not p.name.startswith(".")
+    ):
+        profile_path = model_dir / "profile.json"
+        if not profile_path.is_file():
+            continue
+        try:
+            raw = json.loads(profile_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ConfigError(f"无法解析 {profile_path}: {exc}") from exc
+        mid = str(raw.get("id") or model_dir.name).strip()
+        all_ids.append(mid)
+        if model_id and mid != model_id and model_dir.name != model_id:
+            continue
+        entry = dict(raw)
+        entry["id"] = mid
+        entry["dir"] = str(model_dir.resolve())
+        entry["image"] = _find_model_image(model_dir, mid)
+        entries.append(entry)
+    if model_id and not entries:
+        raise ConfigError(f"未找到内置模特「{model_id}」，可选：{'、'.join(all_ids)}")
+    return {"models_dir": str(models_dir.resolve()), "models": entries}
 
 
 def backup_if_exists(output: Path, backup_dir: Path | None) -> Path | None:
@@ -583,6 +625,10 @@ def _style_entry(style: str, factory_dir: Path = DEFAULT_FACTORY_DIR) -> dict[st
     return discover_catalog(factory_dir, style=style)["styles"][0]
 
 
+def _model_entry(model_id: str, models_dir: Path = DEFAULT_MODELS_DIR) -> dict[str, Any]:
+    return discover_models(models_dir, model_id=model_id)["models"][0]
+
+
 def _color_entry(style: dict[str, Any], color: str) -> dict[str, Any]:
     for entry in style["colors"]:
         if entry["color"] == color:
@@ -644,8 +690,28 @@ def white_prompt(
     )
 
 
+def _model_persona_text(profile: dict[str, Any]) -> str:
+    if profile.get("prompt_desc"):
+        return str(profile["prompt_desc"]).strip()
+    pieces = []
+    if profile.get("age"):
+        pieces.append(f"{profile['age']}岁年轻女模特")
+    if profile.get("height_cm") and profile.get("weight_kg"):
+        pieces.append(f"身高{profile['height_cm']}cm体重{profile['weight_kg']}kg")
+    for key in ("face", "hair", "personality"):
+        if profile.get(key):
+            pieces.append(str(profile[key]))
+    return "，".join(pieces)
+
+
 def model_prompt(
-    style: dict[str, Any], color: str, pose: str, *, has_back: bool, has_model: bool
+    style: dict[str, Any],
+    color: str,
+    pose: str,
+    *,
+    has_back: bool,
+    has_model: bool,
+    model_profile: dict[str, Any] | None = None,
 ) -> str:
     """模特主图草稿 Prompt（对应 references/prompts.md 第 2 节）。"""
     garment = f"{style['name']}，{color}色，{style['cut'] or style['name']}"
@@ -656,8 +722,15 @@ def model_prompt(
     if has_back:
         parts.append(f"第 {idx} 张是同一件衣服的背面白底图，背面印花以它为准。")
         idx += 1
-    who = "参考模特" if has_model else "一位自然真实的年轻女模特"
+    if has_model:
+        who = "参考模特"
+    elif model_profile:
+        who = f"一位{_model_persona_text(model_profile)}"
+    else:
+        who = "一位自然真实的年轻女模特"
     parts.append(f"让{who}穿上这件衣服，{pose}，1:1 方形，人物居中、画面铺满。")
+    if has_model and model_profile:
+        parts.append(f"模特外貌与气质参考：{_model_persona_text(model_profile)}。")
     parts.append(
         "衣服必须与白底商品图 100% 一致：版型、肩线、胸腰宽松量、衣长、袖长、领口罗纹、袖口与下摆做工、"
         "印花位置/尺寸/颜色/文字全部沿用；严禁沿用模特原衣，严禁改紧身、改短、改领型、改印花，严禁把商品图当贴纸贴上去。"
@@ -741,6 +814,7 @@ def plan_model_jobs(
     workdir: Path,
     *,
     model_ref: Path | None,
+    model_profile: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     per_color: dict[str, int] = {}
     for color, _ in shots:
@@ -761,21 +835,27 @@ def plan_model_jobs(
         if model_ref:
             refs.append(str(model_ref.resolve()))
         out = (workdir / "main" / f"{name}.png").resolve()
-        jobs.append(
-            {
-                "id": f"model-{color}-{seen[color]}",
-                "kind": "main",
-                "color": color,
-                "pose": pose,
-                "aspect": "1:1",
-                "refs": refs,
-                "out": str(out),
-                "prompt": model_prompt(
-                    style, color, pose, has_back=back.is_file(), has_model=model_ref is not None
-                ),
-                "status": "pending",
-            }
-        )
+        job: dict[str, Any] = {
+            "id": f"model-{color}-{seen[color]}",
+            "kind": "main",
+            "color": color,
+            "pose": pose,
+            "aspect": "1:1",
+            "refs": refs,
+            "out": str(out),
+            "prompt": model_prompt(
+                style,
+                color,
+                pose,
+                has_back=back.is_file(),
+                has_model=model_ref is not None,
+                model_profile=model_profile,
+            ),
+            "status": "pending",
+        }
+        if model_profile:
+            job["model_id"] = model_profile["id"]
+        jobs.append(job)
     return jobs
 
 
@@ -831,6 +911,8 @@ def _cmd_kit_plan(args: argparse.Namespace) -> int:
         if not colors:
             raise ConfigError("请用 --colors 指定要出的颜色（如 白,黑）")
         style = _style_entry(args.style)
+        if args.model:
+            _model_entry(args.model)
         jobs = plan_white_jobs(style, colors, workdir, front_print=front, back_print=back, mode=args.mode)
 
         meta_path = workdir / "meta.json"
@@ -846,6 +928,7 @@ def _cmd_kit_plan(args: argparse.Namespace) -> int:
             print_placement="both" if front and back else ("front" if front else "back"),
             has_back_print=bool(back),
             print_keywords=_split(args.keywords) or meta.get("print_keywords") or [],
+            model_id=args.model or meta.get("model_id"),
             model_ref=str(Path(args.model_ref).resolve()) if args.model_ref else meta.get("model_ref"),
             print_refs={
                 "front": str(front.resolve()) if front else None,
@@ -869,11 +952,17 @@ def _cmd_kit_plan(args: argparse.Namespace) -> int:
         style = _style_entry(args.style or meta["style"])
         colors = _split(args.colors) or [meta.get("hero_color") or meta["colors"][0]]
         shots = plan_model_shots(colors, args.count, args.shot or [])
-        model_ref = args.model_ref or meta.get("model_ref")
+        model_id = args.model or meta.get("model_id")
+        model_profile = _model_entry(model_id) if model_id else None
+        model_ref = args.model_ref or meta.get("model_ref") or (
+            model_profile.get("image") if model_profile else None
+        )
         model_path = Path(model_ref) if model_ref else None
         if model_path and not model_path.is_file():
             raise ConfigError(f"模特参考图不存在: {model_path}")
-        jobs = plan_model_jobs(style, shots, workdir, model_ref=model_path)
+        jobs = plan_model_jobs(
+            style, shots, workdir, model_ref=model_path, model_profile=model_profile
+        )
         missing = sorted({j["refs"][0] for j in jobs if not Path(j["refs"][0]).is_file()})
         if missing and not args.allow_missing:
             raise ConfigError(
@@ -991,6 +1080,12 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_models(args: argparse.Namespace) -> int:
+    data = discover_models(Path(args.models_dir), model_id=args.id)
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _cmd_edit(args: argparse.Namespace) -> int:
     cfg = load_image_config()
     out = Path(args.out)
@@ -1024,6 +1119,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_cat.set_defaults(func=_cmd_catalog)
 
+    p_models = sub.add_parser("models", help="列出内置女性模特档案与可选锁脸参考图")
+    p_models.add_argument("--id", default=None, help="按模特 ID 过滤（如 su-tang / lin-qing）")
+    p_models.add_argument(
+        "--models-dir", default=str(DEFAULT_MODELS_DIR), help="自定义模特素材目录"
+    )
+    p_models.set_defaults(func=_cmd_models)
+
     p_edit = sub.add_parser("edit", help="调用图片模型执行多图参考编辑并落盘")
     p_edit.add_argument("--ref", action="append", required=True, help="参考图路径（可多次传入）")
     p_edit.add_argument("--prompt", required=True, help="生图提示词")
@@ -1046,6 +1148,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--back", default=None, help="背面印花图（white 阶段）")
     p_plan.add_argument("--mode", default="print", choices=["print", "reference"], help="print=印花图；reference=参考成衣图")
     p_plan.add_argument("--hero-color", default=None, help="主推色（默认第一个颜色）")
+    p_plan.add_argument("--model", default=None, help="内置女性模特 ID（见 forge.py models）")
     p_plan.add_argument("--model-ref", default=None, help="模特参考图路径")
     p_plan.add_argument("--keywords", default=None, help="印花/风格关键词，逗号分隔")
     p_plan.add_argument("--count", type=int, default=1, help="模特图张数（model 阶段，默认 1）")

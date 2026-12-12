@@ -451,6 +451,52 @@ def test_kit_plan_model_requires_white_images_unless_allow_missing(tmp_path: Pat
     )
 
 
+def test_discover_models_reads_builtin_profiles_and_optional_image(tmp_path: Path) -> None:
+    forge = _load_forge()
+    result = forge.discover_models()
+    models = result["models"]
+    assert len(models) >= 6
+    required_keys = {"id", "name", "age", "height_cm", "weight_kg", "face", "hair", "personality", "prompt_desc"}
+    for m in models:
+        assert required_keys <= set(m)
+        assert 18 <= m["age"] <= 28
+
+    # 验证每位模特独立子目录与可选锁脸参考图自动发现
+    custom_dir = tmp_path / "models" / "su-tang"
+    custom_dir.mkdir(parents=True)
+    (custom_dir / "profile.json").write_text(
+        json.dumps({"id": "su-tang", "name": "苏糖", "age": 19, "prompt_desc": "19岁少女"}),
+        encoding="utf-8",
+    )
+    (custom_dir / "ref.png").write_bytes(TINY_PNG)
+    discovered = forge.discover_models(tmp_path / "models", model_id="su-tang")["models"][0]
+    assert discovered["image"] == str((custom_dir / "ref.png").resolve())
+
+
+def test_kit_plan_model_injects_builtin_model_persona(tmp_path: Path) -> None:
+    forge = _load_forge()
+    workdir = tmp_path / "demo"
+    (workdir / "bg_white").mkdir(parents=True)
+    (workdir / "bg_white" / "short-白.png").write_bytes(TINY_PNG)
+    (workdir / "meta.json").write_text(
+        json.dumps({"style": "short", "colors": ["白"], "hero_color": "白"}), encoding="utf-8"
+    )
+    code = forge.main(
+        [
+            "kit", "plan", "--stage", "model",
+            "--slug", "demo", "--out-root", str(tmp_path),
+            "--count", "2", "--model", "lin-qing",
+        ]
+    )
+    assert code == 0
+    plan = json.loads((workdir / "plan.model.json").read_text(encoding="utf-8"))
+    assert len(plan["jobs"]) == 2
+    for job in plan["jobs"]:
+        assert job["model_id"] == "lin-qing"
+        assert "168cm" in job["prompt"]
+        assert "黑长直" in job["prompt"]
+
+
 def test_merge_env_reads_user_config_between_cwd_and_skill(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

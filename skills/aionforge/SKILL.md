@@ -47,7 +47,7 @@ output/<slug>/
 
 1. 款式：短袖 `short` 还是长袖 `long`；
 2. 颜色：白底图要出哪些颜色（先跑 `catalog --style <款式>` 列出可选色给用户选），主推色是哪个；
-3. 模特图：要几张（N），以及分配方式——全用主推色 / 轮换多个颜色 / 逐张指定颜色与姿势；
+3. 模特图：要几张（N），分配方式（全用主推色 / 轮换多个颜色 / 逐张指定颜色与姿势），以及模特来源——用户自有模特图（`--model-ref`）还是从内置 6 位 18–28 岁女性模特里选（跑 `forge.py models` 展示给用户，用 `--model <id>`）；
 4. 印花在正面、背面还是两面都有（印花图能看出来就不问）。
 
 **阶段 1：白底商品图（T 恤 + 印花合成）**
@@ -74,8 +74,8 @@ uv run skills/aionforge/scripts/forge.py kit run --plan output/wild-soul/plan.wh
 **阶段 2：模特上身主图（数量由用户决定）**
 
 ```bash
-# 全用主推色，N 张自动轮换姿势/景别/场景
-uv run skills/aionforge/scripts/forge.py kit plan --stage model --slug wild-soul --count 4
+# 全用主推色，N 张自动轮换姿势/景别/场景（可加 --model lin-qing 指定内置模特）
+uv run skills/aionforge/scripts/forge.py kit plan --stage model --slug wild-soul --count 4 [--model lin-qing]
 # 轮换多个颜色
 uv run skills/aionforge/scripts/forge.py kit plan --stage model --slug wild-soul --count 4 --colors 白,黑
 # 逐张指定「颜色[:姿势]」（优先于 --count；省略姿势则用预设）
@@ -86,8 +86,9 @@ uv run skills/aionforge/scripts/forge.py kit plan --stage model --slug wild-soul
 uv run skills/aionforge/scripts/forge.py kit run --plan output/wild-soul/plan.model.json
 ```
 
-- 模特图默认读 `meta.json` 里的 `model_ref`，可用 `--model-ref` 覆盖；参考图自动组装为
-  `[bg_white 正面, bg_white 背面（有则加）, 模特图]`。
+- 模特来源优先级：`--model-ref` > `meta.json` 的 `model_ref` > 内置模特目录锁脸图（`assets/models/<id>/ref.png`）；
+  指定 `--model <id>` 时会自动把该模特的年龄、身高体重、脸部特征、发型与性格描述注入 Prompt。
+- 参考图自动组装为 `[bg_white 正面, bg_white 背面（有则加）, 模特图（有则加）]`。
 - 命名：某色只有 1 张时为 `main/<style>-<color>-hero.png`，多张时为 `-hero-1.png`、`-hero-2.png`…
 - `kit run` 默认跳过已 `done` 的任务；传 `--only id1,id2` 可精确重跑指定任务，`--force` 重跑全部，`--dry-run` 仅预览，`--concurrency` 控制并发（默认 3）。
 - 两阶段跑完并质检通过后，输出交付清单。下文四步闭环是它的详细原理，也适用于需要逐张手工控制的场景。
@@ -121,7 +122,7 @@ python skills/aionforge/scripts/forge.py catalog --style long
     匹配内置款式与颜色。
   - **模式 B（参考成衣图 / 竞品图 / 旧图）**：只吸收印花主题、配色与构图氛围，
     **明确丢弃原图衣服的版型、袖长、领型、面料与底色**，强制替换为工厂实拍底图。
-- 用户另给模特图时记为锁脸模特；未提供则由 AI 生成自然真实的年轻女模特（不内置固定模特）。
+- 用户另给模特图时记为锁脸模特；未提供时可先跑 `forge.py models` 让用户从内置 6 位 18–28 岁女性模特档案中选择（`--model <id>`），也可自由生成自然真实的年轻女模特。
 - 款式、颜色或正反面存在歧义时，向用户简短确认一次；信息明确就直接推进。
 
 **为什么先跑 `catalog`：** 款式 ID、颜色名与工厂底图路径都以它为准。
@@ -222,7 +223,8 @@ python skills/aionforge/scripts/forge.py edit \
 | 两类图的 Prompt 模板与逐图质检清单 | `references/prompts.md` |
 | 模型供应商环境变量模板与查找顺序 | `.env.example` |
 | 内置工厂底图（由 catalog 自动发现，新增款式即插即用） | `assets/factory/<style>/<color>/{front,back}.png` |
-| 出图、款式扫描与环境自检命令 | `scripts/forge.py`（`doctor` / `catalog` / `edit` / `kit plan` / `kit run`） |
+| 内置女性模特素材库（每位模特独立目录，含档案与可选锁脸照） | `assets/models/<id>/profile.json`、`assets/models/README.md` |
+| 出图、款式/模特扫描与环境自检命令 | `scripts/forge.py`（`doctor` / `catalog` / `models` / `edit` / `kit plan` / `kit run`） |
 
 ## 交付与下游
 
