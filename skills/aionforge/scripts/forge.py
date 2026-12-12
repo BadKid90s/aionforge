@@ -26,6 +26,7 @@ import httpx
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_FACTORY_DIR = SKILL_DIR / "assets" / "factory"
+USER_ENV_PATH = Path.home() / ".config" / "aionforge" / ".env"
 
 CUSTOM = "custom"
 BUILTIN_PROVIDERS = (
@@ -161,7 +162,11 @@ def merge_env(
     environ: Mapping[str, str] | None = None, dotenv_path: Path | None = None
 ) -> dict[str, str]:
     merged = dict(os.environ if environ is None else environ)
-    paths = [dotenv_path] if dotenv_path else [Path.cwd() / ".env", SKILL_DIR / ".env"]
+    paths = (
+        [dotenv_path]
+        if dotenv_path
+        else [Path.cwd() / ".env", USER_ENV_PATH, SKILL_DIR / ".env"]
+    )
     for path in paths:
         for key, value in read_dotenv(path).items():
             merged.setdefault(key, value)
@@ -545,6 +550,304 @@ async def edit_image(
     }
 
 
+# ---------------------------------------------------------------------------
+# kit：印花图 + 模特图 → 整套商品图（bg_white/ 白底图 + main/ 模特主图）
+# ---------------------------------------------------------------------------
+
+# 模特主图默认轮换的姿势/景别/场景，按顺序循环使用。
+POSE_PRESETS = (
+    "正面半身，极简纯色棚拍，双手自然下垂，完整展示胸前印花",
+    "七分身，城市自然街拍，单手插兜，身体微侧 15 度",
+    "全身，街头漫步抓拍，自然行走姿态",
+    "侧身 45 度回眸，柔光棚拍，头颈自然随身体转向",
+    "坐姿七分身，明亮咖啡店窗边，放松自然",
+    "胸前近景特写，突出印花细节与面料质感",
+)
+
+_PLACEMENT_TEXT = {"front": "正面胸腹中央", "back": "背面大幅居中"}
+
+
+def _style_entry(style: str, factory_dir: Path = DEFAULT_FACTORY_DIR) -> dict[str, Any]:
+    return discover_catalog(factory_dir, style=style)["styles"][0]
+
+
+def _color_entry(style: dict[str, Any], color: str) -> dict[str, Any]:
+    for entry in style["colors"]:
+        if entry["color"] == color:
+            return entry
+    names = "、".join(c["color"] for c in style["colors"])
+    raise ConfigError(f"款式 {style['id']} 没有颜色「{color}」，可选：{names}")
+
+
+def _split(raw: str | None) -> list[str]:
+    return [part.strip() for part in (raw or "").replace("，", ",").split(",") if part.strip()]
+
+
+def white_prompt(style: dict[str, Any], color: str, side: str, *, mode: str, has_print: bool) -> str:
+    """白底商品图 Prompt（对应 references/prompts.md 第 1 节）。"""
+    garment = f"{style['cut'] or style['name']}，{color}色"
+    tail = (
+        "纯白背景 #FFFFFF，无投影、无渐变、无衣架、无模特、无多余衣物与背景杂物；"
+        f"电商白底商品图，衣服{'背面' if side == 'back' else '正面'}朝向镜头，居中铺满 1:1 画面。"
+    )
+    lock = (
+        "100% 锁定第 1 张的衣服：长宽比例、肩线、领型、领口罗纹、袖长、袖口与下摆做工、面料垂坠感、底色，"
+        "全部保持一致；严禁改衣型、改紧身、改短、改袖长、加口袋、换面料。"
+    )
+    if not has_print:
+        return (
+            f"第 1 张参考图是工厂实拍底图，它决定这件衣服的全部物理事实：{garment}。"
+            f"这一面是素面，严禁添加任何印花、文字或 logo。{lock}{tail}"
+        )
+    where = _PLACEMENT_TEXT[side]
+    if mode == "reference":
+        source = (
+            "第 2 张参考图只作为印花/风格参考：提取它的印花图案、文字、配色与图案布局，其余信息全部忽略；"
+            "必须明确丢弃第 2 张原图的衣服版型、肩线、袖长、领型、面料、底色与背景，"
+            f"整件衣服替换为第 1 张的工厂款式。印花按第 2 张的构图比例重新落到衣服的{where}。"
+        )
+    else:
+        source = (
+            "第 2 张参考图是印花素材，只取它的图案、文字、配色与构图比例，"
+            f"把印花干净地印在{where}，位置与大小按第 2 张的构图还原。"
+        )
+    return (
+        f"第 1 张参考图是工厂实拍底图，它决定这件衣服的全部物理事实：{garment}。{source}{lock}"
+        "印花深浅色自适应：深色底用高对比浅色/白色墨层，浅色底用原色墨层；"
+        "图案与文字必须清晰、边缘锐利、无错字、无变形、无镜像、无重影，像真实丝网/直喷印在面料上，无贴纸感。"
+        f"{tail}"
+    )
+
+
+def model_prompt(
+    style: dict[str, Any], color: str, pose: str, *, has_back: bool, has_model: bool
+) -> str:
+    """模特主图 Prompt（对应 references/prompts.md 第 2 节）。"""
+    garment = f"{style['name']}，{color}色，{style['cut'] or style['name']}"
+    parts = [
+        f"第 1 张参考图是已通过质检的白底商品图（正面），它是本图衣服的唯一真相源：{garment}。",
+    ]
+    idx = 2
+    if has_back:
+        parts.append(f"第 {idx} 张是同一件衣服的背面白底图，背面印花以它为准。")
+        idx += 1
+    who = "参考模特" if has_model else "一位自然真实的年轻女模特"
+    parts.append(f"让{who}穿上这件衣服，{pose}，1:1 方形，人物居中、画面铺满。")
+    parts.append(
+        "衣服必须与白底商品图 100% 一致：版型、肩线、胸腰宽松量、衣长、袖长、领口罗纹、袖口与下摆做工、"
+        "印花位置/尺寸/颜色/文字全部沿用；严禁沿用模特原衣，严禁改紧身、改短、改领型、改印花，严禁把商品图当贴纸贴上去。"
+    )
+    if has_model:
+        parts.append(
+            f"第 {idx} 张是模特参考图，只锁五官与气质：保留脸型、眼型、瞳色、双眼皮、肤色与发型，"
+            "严禁沿用它的衣服、背景与姿势；姿势与光线自然，头颈随身体转向，不要证件照式硬贴正面脸。"
+        )
+    parts.append("皮肤质感真实，手指完整自然，无肢体畸变；背景干净不抢衣服；画面无任何文字、水印、贴纸与 logo。")
+    return "".join(parts)
+
+
+def plan_white_jobs(
+    style: dict[str, Any],
+    colors: Sequence[str],
+    workdir: Path,
+    *,
+    front_print: Path | None,
+    back_print: Path | None,
+    mode: str,
+) -> list[dict[str, Any]]:
+    jobs: list[dict[str, Any]] = []
+    for color in colors:
+        entry = _color_entry(style, color)
+        sides = [("front", front_print, "")]
+        if back_print:
+            sides.append(("back", back_print, "-back"))
+        for side, print_ref, suffix in sides:
+            factory = entry.get(side)
+            if not factory:
+                raise ConfigError(f"{style['id']}/{color} 缺少工厂 {side} 底图")
+            refs = [Path(factory)] + ([print_ref] if print_ref else [])
+            jobs.append(
+                {
+                    "kind": "bg_white",
+                    "color": color,
+                    "side": side,
+                    "refs": refs,
+                    "out": workdir / "bg_white" / f"{style['id']}-{color}{suffix}.png",
+                    "prompt": white_prompt(style, color, side, mode=mode, has_print=bool(print_ref)),
+                }
+            )
+    return jobs
+
+
+def plan_model_shots(
+    colors: Sequence[str], count: int, shots: Sequence[str]
+) -> list[tuple[str, str]]:
+    """返回 [(颜色, 姿势)]。显式 --shot「颜色[:姿势]」优先；否则 count 张轮换颜色与姿势预设。"""
+    planned: list[tuple[str, str]] = []
+    if shots:
+        for i, raw in enumerate(shots):
+            color, _, pose = raw.replace("：", ":").partition(":")
+            if not color.strip():
+                raise ConfigError(f"--shot 格式应为「颜色[:姿势]」: {raw}")
+            planned.append((color.strip(), pose.strip() or POSE_PRESETS[i % len(POSE_PRESETS)]))
+        return planned
+    if count < 1:
+        raise ConfigError("--count 至少为 1")
+    if not colors:
+        raise ConfigError("没有可用于模特图的颜色")
+    for i in range(count):
+        planned.append((colors[i % len(colors)], POSE_PRESETS[i % len(POSE_PRESETS)]))
+    return planned
+
+
+def plan_model_jobs(
+    style: dict[str, Any],
+    shots: Sequence[tuple[str, str]],
+    workdir: Path,
+    *,
+    model_ref: Path | None,
+) -> list[dict[str, Any]]:
+    per_color: dict[str, int] = {}
+    for color, _ in shots:
+        _color_entry(style, color)
+        per_color[color] = per_color.get(color, 0) + 1
+    seen: dict[str, int] = {}
+    jobs: list[dict[str, Any]] = []
+    for color, pose in shots:
+        seen[color] = seen.get(color, 0) + 1
+        name = f"{style['id']}-{color}-hero"
+        if per_color[color] > 1:
+            name += f"-{seen[color]}"
+        front = workdir / "bg_white" / f"{style['id']}-{color}.png"
+        back = workdir / "bg_white" / f"{style['id']}-{color}-back.png"
+        refs = [front] + ([back] if back.is_file() else []) + ([model_ref] if model_ref else [])
+        jobs.append(
+            {
+                "kind": "main",
+                "color": color,
+                "pose": pose,
+                "refs": refs,
+                "out": workdir / "main" / f"{name}.png",
+                "prompt": model_prompt(
+                    style, color, pose, has_back=back.is_file(), has_model=model_ref is not None
+                ),
+            }
+        )
+    return jobs
+
+
+async def run_jobs(
+    cfg: ImageConfig,
+    jobs: Sequence[dict[str, Any]],
+    *,
+    backup_dir: Path,
+    concurrency: int = 3,
+    extra: str = "",
+) -> list[dict[str, Any]]:
+    """并发执行出图任务；单张失败不影响其他张，失败信息写进结果。"""
+    sem = asyncio.Semaphore(max(1, concurrency))
+
+    async def one(job: dict[str, Any]) -> dict[str, Any]:
+        prompt = f"{job['prompt']}{extra}"
+        summary = {k: job[k] for k in ("kind", "color", "side", "pose") if k in job}
+        summary.update(out=str(job["out"]), refs=[str(p) for p in job["refs"]], prompt=prompt)
+        async with sem:
+            try:
+                await edit_image(
+                    cfg, prompt, job["refs"], job["out"], aspect="1:1", backup_dir=backup_dir
+                )
+                summary["ok"] = True
+            except (ConfigError, RuntimeError) as exc:
+                summary.update(ok=False, error=str(exc))
+        return summary
+
+    return list(await asyncio.gather(*(one(job) for job in jobs)))
+
+
+def _job_view(job: dict[str, Any]) -> dict[str, Any]:
+    view = {k: v for k, v in job.items() if k not in ("refs", "out")}
+    view.update(out=str(job["out"]), refs=[str(p) for p in job["refs"]])
+    return view
+
+
+def _finish(jobs: list[dict[str, Any]], args: argparse.Namespace, workdir: Path) -> int:
+    if args.dry_run:
+        print(json.dumps({"dry_run": True, "jobs": [_job_view(j) for j in jobs]}, ensure_ascii=False, indent=2))
+        return 0
+    extra = f" {args.extra.strip()}" if args.extra else ""
+    results = asyncio.run(
+        run_jobs(
+            load_image_config(),
+            jobs,
+            backup_dir=workdir / ".tmp",
+            concurrency=args.concurrency,
+            extra=extra,
+        )
+    )
+    failed = [r for r in results if not r["ok"]]
+    print(json.dumps({"ok": not failed, "results": results}, ensure_ascii=False, indent=2))
+    return 2 if failed else 0
+
+
+def _cmd_kit_white(args: argparse.Namespace) -> int:
+    front = Path(args.front) if args.front else None
+    back = Path(args.back) if args.back else None
+    if not front and not back:
+        raise ConfigError("至少提供 --front 或 --back 印花图之一")
+    for ref in (front, back, Path(args.model_ref) if args.model_ref else None):
+        if ref and not ref.is_file():
+            raise ConfigError(f"参考图不存在: {ref}")
+    colors = _split(args.colors)
+    if not colors:
+        raise ConfigError("请用 --colors 指定要出的颜色（如 白,黑）")
+    style = _style_entry(args.style)
+    workdir = Path(args.out_root) / args.slug
+    jobs = plan_white_jobs(style, colors, workdir, front_print=front, back_print=back, mode=args.mode)
+    if not args.dry_run:
+        meta_path = workdir / "meta.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+        hero = args.hero_color or meta.get("hero_color") or colors[0]
+        meta.update(
+            slug=args.slug,
+            product_name=style["name"],
+            style=style["id"],
+            mode=args.mode,
+            colors=list(dict.fromkeys([*(meta.get("colors") or []), *colors])),
+            hero_color=hero,
+            print_placement="both" if front and back else ("front" if front else "back"),
+            has_back_print=bool(back),
+            print_keywords=_split(args.keywords) or meta.get("print_keywords") or [],
+            model_ref=str(Path(args.model_ref).resolve()) if args.model_ref else meta.get("model_ref"),
+            print_refs={
+                "front": str(front.resolve()) if front else None,
+                "back": str(back.resolve()) if back else None,
+            },
+        )
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return _finish(jobs, args, workdir)
+
+
+def _cmd_kit_model(args: argparse.Namespace) -> int:
+    workdir = Path(args.out_root) / args.slug
+    meta_path = workdir / "meta.json"
+    if not meta_path.is_file():
+        raise ConfigError(f"未找到 {meta_path}，请先运行 kit white")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    style = _style_entry(meta["style"])
+    colors = _split(args.colors) or [meta.get("hero_color") or meta["colors"][0]]
+    shots = plan_model_shots(colors, args.count, args.shot or [])
+    model_ref = args.model_ref or meta.get("model_ref")
+    model_path = Path(model_ref) if model_ref else None
+    if model_path and not model_path.is_file():
+        raise ConfigError(f"模特参考图不存在: {model_path}")
+    jobs = plan_model_jobs(style, shots, workdir, model_ref=model_path)
+    missing = sorted({str(j["refs"][0]) for j in jobs if not j["refs"][0].is_file()})
+    if missing and not args.dry_run:
+        raise ConfigError(f"缺少白底图，请先运行 kit white 并通过质检: {', '.join(missing)}")
+    return _finish(jobs, args, workdir)
+
+
 def _cmd_doctor(_: argparse.Namespace) -> int:
     env = merge_env()
     cfg = load_image_config(env)
@@ -607,6 +910,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_edit.add_argument("--aspect", default=None, choices=["1:1", "2:3", "3:2"], help="目标画幅比例")
     p_edit.add_argument("--backup-dir", default=None, help="覆盖同名文件前的备份目录（默认 <out>/../.tmp）")
     p_edit.set_defaults(func=_cmd_edit)
+
+    p_kit = sub.add_parser("kit", help="印花图 + 模特图一键出整套商品图（分 white / model 两阶段）")
+    kit_sub = p_kit.add_subparsers(dest="kit_command", required=True)
+
+    def common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--slug", required=True, help="交付目录名（小写 ASCII 短横线）")
+        p.add_argument("--out-root", default="output", help="交付根目录（默认 output）")
+        p.add_argument("--concurrency", type=int, default=3, help="并发出图数（默认 3）")
+        p.add_argument("--extra", default="", help="追加到每条 Prompt 末尾的加强要求（重跑时用）")
+        p.add_argument("--dry-run", action="store_true", help="只打印出图计划与 Prompt，不调用模型")
+
+    p_white = kit_sub.add_parser("white", help="阶段 1：各颜色白底商品图 bg_white/，并写 meta.json")
+    common(p_white)
+    p_white.add_argument("--style", required=True, help="款式 ID（short / long）")
+    p_white.add_argument("--colors", required=True, help="颜色列表，逗号分隔（如 白,黑）")
+    p_white.add_argument("--front", default=None, help="正面印花图（或参考款图）")
+    p_white.add_argument("--back", default=None, help="背面印花图（有背面印花时）")
+    p_white.add_argument("--mode", default="print", choices=["print", "reference"], help="print=印花图；reference=参考成衣图")
+    p_white.add_argument("--hero-color", default=None, help="主推色（默认第一个颜色）")
+    p_white.add_argument("--model-ref", default=None, help="模特参考图，写入 meta.json 供 kit model 使用")
+    p_white.add_argument("--keywords", default=None, help="印花/风格关键词，逗号分隔")
+    p_white.set_defaults(func=_cmd_kit_white)
+
+    p_model = kit_sub.add_parser("model", help="阶段 2：基于已过检 bg_white/ 出模特主图 main/")
+    common(p_model)
+    p_model.add_argument("--count", type=int, default=1, help="模特图张数（默认 1）")
+    p_model.add_argument("--colors", default=None, help="模特图轮换的颜色，逗号分隔（默认主推色）")
+    p_model.add_argument("--shot", action="append", help="逐张指定「颜色[:姿势]」，可多次传入，优先于 --count")
+    p_model.add_argument("--model-ref", default=None, help="模特参考图（默认读 meta.json）")
+    p_model.set_defaults(func=_cmd_kit_model)
     return parser
 
 

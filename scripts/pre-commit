@@ -3,8 +3,15 @@ set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 echo "[pre-commit] Running ruff check..."
-if ! command -v ruff >/dev/null 2>&1; then
-  echo "[pre-commit] ruff 未安装，先执行: pip install ruff" >&2
+if command -v ruff >/dev/null 2>&1; then
+  RUFF=(ruff)
+elif command -v uvx >/dev/null 2>&1; then
+  RUFF=(uvx ruff)
+else
+  echo "[pre-commit] 未找到 ruff 或 uvx，请先安装: pip install ruff" >&2
   exit 1
 fi
-ruff check "$REPO_ROOT/skills/aionforge/scripts" "$REPO_ROOT/skills/pdd-helper/scripts"
+"${RUFF[@]}" check \
+  "$REPO_ROOT/skills/aionforge/scripts" \
+  "$REPO_ROOT/skills/pdd-helper/scripts" \
+  "$REPO_ROOT/tests"

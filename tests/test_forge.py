@@ -10,8 +10,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-SCRIPT_PATH = Path(__file__).resolve().parents[1] / "forge.py"
-ASSET_FACTORY = Path(__file__).resolve().parents[2] / "assets" / "factory"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_PATH = REPO_ROOT / "skills" / "aionforge" / "scripts" / "forge.py"
+ASSET_FACTORY = REPO_ROOT / "skills" / "aionforge" / "assets" / "factory"
 TINY_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
 )
@@ -259,7 +260,103 @@ def test_dashscope_adapter_submits_base_image_and_polls_until_done(
     assert captured["download_timeout"] == client.timeout
 
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
+def test_plan_model_shots_supports_count_rotation_and_explicit_shots() -> None:
+    forge = _load_forge()
+    rotated = forge.plan_model_shots(["白", "黑"], 3, [])
+    assert [c for c, _ in rotated] == ["白", "黑", "白"]
+    assert [p for _, p in rotated] == list(forge.POSE_PRESETS[:3])
+
+    explicit = forge.plan_model_shots(["白"], 9, ["黑:全身街拍", "白"])
+    assert explicit == [("黑", "全身街拍"), ("白", forge.POSE_PRESETS[1])]
+
+    with pytest.raises(forge.ConfigError):
+        forge.plan_model_shots(["白"], 0, [])
+
+
+def test_kit_white_then_model_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    forge = _load_forge()
+    front = tmp_path / "print.png"
+    back = tmp_path / "back.png"
+    model = tmp_path / "model.png"
+    for p in (front, back, model):
+        p.write_bytes(TINY_PNG)
+
+    calls: list[tuple[str, list[str], str]] = []
+
+    async def fake_edit(cfg, prompt, refs, output, *, aspect=None, backup_dir=None):
+        calls.append((prompt, [Path(r).name for r in refs], str(output)))
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(TINY_PNG)
+        return {}
+
+    monkeypatch.setattr(forge, "edit_image", fake_edit)
+    monkeypatch.setattr(forge, "load_image_config", lambda *a, **k: None)
+    root = tmp_path / "output"
+
+    code = forge.main(
+        ["kit", "white", "--slug", "demo", "--out-root", str(root), "--style", "short",
+         "--colors", "白,黑", "--front", str(front), "--back", str(back), "--model-ref", str(model)]
+    )
+    assert code == 0
+    meta = json.loads((root / "demo" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["colors"] == ["白", "黑"] and meta["hero_color"] == "白"
+    assert meta["print_placement"] == "both" and meta["has_back_print"] is True
+    outs = sorted(Path(o).name for _, _, o in calls)
+    assert outs == ["short-白-back.png", "short-白.png", "short-黑-back.png", "short-黑.png"]
+
+    calls.clear()
+    capsys.readouterr()
+    code = forge.main(
+        ["kit", "model", "--slug", "demo", "--out-root", str(root), "--count", "3", "--colors", "白,黑"]
+    )
+    assert code == 0
+    outs = sorted(Path(o).name for _, _, o in calls)
+    assert outs == ["short-白-hero-1.png", "short-白-hero-2.png", "short-黑-hero.png"]
+    for prompt, refs, _ in calls:
+        assert refs[-1] == "model.png" and len(refs) == 3
+        assert "模特参考图" in prompt
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
+def test_kit_model_requires_white_images(tmp_path: Path) -> None:
+    forge = _load_forge()
+    workdir = tmp_path / "demo"
+    workdir.mkdir()
+    (workdir / "meta.json").write_text(
+        json.dumps({"style": "short", "colors": ["白"], "hero_color": "白"}), encoding="utf-8"
+    )
+    code = forge.main(["kit", "model", "--slug", "demo", "--out-root", str(tmp_path)])
+    assert code == 2
+
+
+def test_merge_env_reads_user_config_between_cwd_and_skill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    forge = _load_forge()
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    user_env = tmp_path / "user.env"
+    skill_dir = tmp_path / "skill"
+    skill_dir.mkdir()
+
+    (cwd / ".env").write_text("XAI_API_KEY=from-cwd\n", encoding="utf-8")
+    user_env.write_text(
+        "XAI_API_KEY=from-user\nOPENAI_API_KEY=from-user\n", encoding="utf-8"
+    )
+    (skill_dir / ".env").write_text(
+        "OPENAI_API_KEY=from-skill\nGEMINI_API_KEY=from-skill\n", encoding="utf-8"
+    )
+
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(forge, "USER_ENV_PATH", user_env)
+    monkeypatch.setattr(forge, "SKILL_DIR", skill_dir)
+
+    merged = forge.merge_env({"PROC_ONLY": "1"})
+    assert merged["XAI_API_KEY"] == "from-cwd"
+    assert merged["OPENAI_API_KEY"] == "from-user"
+    assert merged["GEMINI_API_KEY"] == "from-skill"
 
 
 def test_skills_follow_spec_without_pyproject() -> None:
