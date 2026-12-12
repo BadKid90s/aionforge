@@ -63,10 +63,26 @@ def test_dry_run_payload_shape(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert payload["refs"][1].endswith("short-白.png")
     command = payload["command"]
     assert command[0] == "python"
-    assert "edit" in command
-    assert command[-2:] == ["--aspect", "2:3"]
+    assert command[2:5] == ["kit", "run", "--plan"]
+    assert command[5].endswith("plan.long.json")
+    assert "--force" in command
     assert "严禁拼图" in payload["prompt"]
     assert "严禁出现任何文字" in payload["prompt"]
+
+
+def test_plan_writes_long_plan_json(tmp_path: Path) -> None:
+    ws = _make_workspace(tmp_path)
+    code = pdd_long_image.main(["plan", str(ws)])
+    assert code == 0
+    plan_path = ws / "plan.long.json"
+    assert plan_path.is_file()
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    assert plan["stage"] == "long"
+    assert len(plan["jobs"]) == 1
+    job = plan["jobs"][0]
+    assert job["aspect"] == "2:3"
+    assert job["status"] == "pending"
+    assert Path(job["out"]).name == "short-long.png"
 
 
 def test_generate_reports_missing_reference(tmp_path: Path) -> None:
@@ -137,9 +153,19 @@ def test_resolve_forge_cmd_picks_python_with_httpx(monkeypatch: pytest.MonkeyPat
     assert pdd_long_image.resolve_forge_cmd(None) == ["/usr/bin/python3"]
 
 
+def test_resolve_forge_cmd_falls_back_to_uv_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pdd_long_image, "_python_candidates", lambda: ["/usr/bin/python3"])
+    monkeypatch.setattr(pdd_long_image, "_has_httpx", lambda _: False)
+    monkeypatch.setattr(
+        pdd_long_image.shutil, "which", lambda name: "/opt/homebrew/bin/uv" if name == "uv" else None
+    )
+    assert pdd_long_image.resolve_forge_cmd(None) == ["/opt/homebrew/bin/uv", "run"]
+
+
 def test_resolve_forge_cmd_errors_when_nothing_usable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pdd_long_image, "_python_candidates", lambda: ["/usr/bin/python3"])
     monkeypatch.setattr(pdd_long_image, "_has_httpx", lambda python: False)
+    monkeypatch.setattr(pdd_long_image.shutil, "which", lambda _: None)
     with pytest.raises(pdd_long_image.LongImageError):
         pdd_long_image.resolve_forge_cmd(None)
 

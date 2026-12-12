@@ -7,10 +7,8 @@
 """拼多多专属 2:3 商品长图生成与合规校验。
 
 商品长图（``auxiliary/<style>-long.png``）只服务拼多多商品长图位，因此由本 Skill 负责生成，
-不再由 aionforge 产出。出图复用 aionforge 的 ``forge.py edit``，避免重复实现模型供应商适配；
-本脚本只做三件事：挑参考图、组装拼多多专属 Prompt、按 PDD 规范校正与校验。
-
-本脚本不依赖任何包管理器：直接用装了 httpx 的 python 解释器调起 forge.py。
+不再由 aionforge 产出。出图复用 aionforge 的 ``forge.py kit run``，避免重复实现模型供应商适配；
+本脚本只做三件事：挑参考图生成 plan.long.json、调 forge.py kit run 出图、按 PDD 规范校正与校验。
 """
 
 from __future__ import annotations
@@ -143,8 +141,8 @@ def resolve_forge_script(explicit: str | None) -> Path:
         if path.is_file():
             return path
     raise LongImageError(
-        "找不到 aionforge 的 forge.py，请用 --forge-script 指定，"
-        "或确认 aionforge 与 pdd-helper 并排安装在同一个 skills 目录。"
+        "找不到 aionforge 的 forge.py：pdd-helper 依赖 aionforge Skill，请确认已同时安装"
+        "（npx skills add BadKid90s/aionforge），或用 --forge-script 指定路径。"
     )
 
 
@@ -174,15 +172,18 @@ def _has_httpx(python: str) -> bool:
 
 
 def resolve_forge_cmd(explicit: str | None) -> list[str]:
-    """解析运行 forge.py 的命令前缀：用第一个装了 httpx 的 python 解释器。"""
+    """解析运行 forge.py 的命令前缀：优先用已装 httpx 的 python，否则回退到 uv run。"""
     if explicit:
         return shlex.split(explicit)
     for binary in _python_candidates():
         if _has_httpx(binary):
             return [binary]
+    uv = shutil.which("uv")
+    if uv:
+        return [uv, "run"]
     raise LongImageError(
-        "没有可用的 python 环境跑 forge.py：请先执行 `pip install httpx`，"
-        "或用 --forge-cmd 指定解释器，例如 --forge-cmd \"python\"。"
+        "没有可用的环境跑 forge.py：请安装 uv（自动按 PEP 723 装依赖）或执行 `pip install httpx`，"
+        "也可以用 --forge-cmd 指定解释器，例如 --forge-cmd \"python\"。"
     )
 
 
@@ -190,29 +191,51 @@ def build_prompt(color: str, framing: str, scene: str) -> str:
     return PROMPT_TEMPLATE.format(color=color, framing=framing, scene=scene)
 
 
-def build_command(
-    forge_cmd: list[str],
-    forge_script: Path,
+def build_long_plan(
+    workspace: Path,
+    *,
+    style: str,
+    color: str,
     hero: Path,
     white_bg: Path,
     prompt: str,
     out: Path,
     aspect: str,
+) -> dict[str, Any]:
+    return {
+        "version": 1,
+        "stage": "long",
+        "slug": workspace.name,
+        "workdir": str(workspace.resolve()),
+        "style": style,
+        "jobs": [
+            {
+                "id": f"long-{style}-{color}",
+                "kind": "long",
+                "color": color,
+                "aspect": aspect,
+                "refs": [str(hero.resolve()), str(white_bg.resolve())],
+                "out": str(out.resolve()),
+                "prompt": prompt,
+                "status": "pending",
+            }
+        ],
+    }
+
+
+def build_command(
+    forge_cmd: list[str],
+    forge_script: Path,
+    plan_path: Path,
 ) -> list[str]:
     return [
         *forge_cmd,
         str(forge_script),
-        "edit",
-        "--ref",
-        str(hero),
-        "--ref",
-        str(white_bg),
-        "--prompt",
-        prompt,
-        "--out",
-        str(out),
-        "--aspect",
-        aspect,
+        "kit",
+        "run",
+        "--plan",
+        str(plan_path),
+        "--force",
     ]
 
 
@@ -298,7 +321,9 @@ def check_image(path: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------- 子命令
 
 
-def cmd_generate(args: argparse.Namespace) -> int:
+def _prepare_long_plan(args: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]]:
+    if not args.workspace:
+        raise LongImageError("请传入工作区路径或 --plan <plan.long.json>")
     workspace = Path(args.workspace).expanduser().resolve()
     if not workspace.is_dir():
         raise LongImageError(f"工作区不存在: {workspace}")
@@ -314,6 +339,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
         raise LongImageError(
             f"缺少 {'、'.join(missing)} 素材，商品长图需要 aionforge 先交付主图与白底图。"
         )
+    assert hero is not None and white_bg is not None
 
     out = Path(args.out).expanduser() if args.out else workspace / "auxiliary" / f"{style}-long.png"
     prompt = args.prompt or (
@@ -321,18 +347,68 @@ def cmd_generate(args: argparse.Namespace) -> int:
         if args.prompt_file
         else build_prompt(color, args.framing, args.scene)
     )
+    plan_path = (
+        Path(args.plan_out).expanduser().resolve()
+        if getattr(args, "plan_out", None)
+        else workspace / "plan.long.json"
+    )
+    plan = build_long_plan(
+        workspace,
+        style=style,
+        color=color,
+        hero=hero,
+        white_bg=white_bg,
+        prompt=prompt,
+        out=out,
+        aspect=args.aspect,
+    )
+    return workspace, plan_path, plan
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    _, plan_path, plan = _prepare_long_plan(args)
+    plan_path.parent.mkdir(parents=True, exist_ok=True)
+    plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"plan_path": str(plan_path), **plan}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_generate(args: argparse.Namespace) -> int:
+    if args.plan:
+        plan_path = Path(args.plan).expanduser().resolve()
+        if not plan_path.is_file():
+            raise LongImageError(f"长图计划文件不存在: {plan_path}")
+        try:
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise LongImageError(f"无法解析长图计划文件 {plan_path}: {exc}") from exc
+        jobs = plan.get("jobs") or []
+        if not jobs:
+            raise LongImageError(f"长图计划中没有任务: {plan_path}")
+        job = jobs[0]
+        style = str(plan.get("style") or "short")
+        color = str(job.get("color") or "白")
+        out = Path(job["out"])
+    else:
+        _, plan_path, plan = _prepare_long_plan(args)
+        job = plan["jobs"][0]
+        style = str(plan["style"])
+        color = str(job["color"])
+        out = Path(job["out"])
+
     forge_script = resolve_forge_script(args.forge_script)
     forge_cmd = resolve_forge_cmd(args.forge_cmd)
-    command = build_command(forge_cmd, forge_script, hero, white_bg, prompt, out, args.aspect)
+    command = build_command(forge_cmd, forge_script, plan_path)
 
     payload: dict[str, Any] = {
         "style": style,
-        "style_name": STYLE_NAMES[style],
+        "style_name": STYLE_NAMES.get(style, style),
         "color": color,
-        "refs": [str(hero), str(white_bg)],
+        "plan_path": str(plan_path),
+        "refs": list(job["refs"]),
         "out": str(out),
-        "aspect": args.aspect,
-        "prompt": prompt,
+        "aspect": str(job.get("aspect") or args.aspect),
+        "prompt": str(job["prompt"]),
         "command": command,
     }
 
@@ -341,11 +417,15 @@ def cmd_generate(args: argparse.Namespace) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
+    if not args.plan:
+        plan_path.parent.mkdir(parents=True, exist_ok=True)
+        plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
     out.parent.mkdir(parents=True, exist_ok=True)
     result = subprocess.run(command, check=False, capture_output=True, text=True)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()[-600:]
-        raise LongImageError(f"forge.py edit 失败（exit {result.returncode}）: {detail}")
+        raise LongImageError(f"forge.py kit run 失败（exit {result.returncode}）: {detail}")
     if not out.is_file():
         raise LongImageError(f"forge.py 未产出文件: {out}")
 
@@ -391,26 +471,36 @@ def cmd_check(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pdd_long_image",
-        description="拼多多专属 2:3 商品长图生成与合规校验（复用 aionforge 的 forge.py edit）",
+        description="拼多多专属 2:3 商品长图生成与合规校验（复用 aionforge 的 forge.py kit run）",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    def _add_plan_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--style", choices=sorted(STYLE_NAMES), help="款式（默认读 meta.json 的 style）")
+        p.add_argument("--color", help="主推色（默认读 meta.json 的 hero_color）")
+        p.add_argument("--out", help="输出路径（默认 <workspace>/auxiliary/<style>-long.png）")
+        p.add_argument("--prompt", help="直接覆盖内置 Prompt")
+        p.add_argument("--prompt-file", help="从文件读取 Prompt（覆盖内置 Prompt）")
+        p.add_argument("--aspect", default="2:3", choices=["2:3"], help="画幅比例（固定 2:3）")
+        p.add_argument("--framing", default="七分身", help="构图（默认七分身，可选全身/半身）")
+        p.add_argument(
+            "--scene", default="生活场景（极简室内或自然街头）", help="背景场景描述（默认极简室内或自然街头）"
+        )
+
+    p_plan = sub.add_parser("plan", help="生成 plan.long.json 草稿供 Agent 润色（不调用模型）")
+    p_plan.add_argument("workspace", help="商品工作区（如 output/<slug>）")
+    _add_plan_args(p_plan)
+    p_plan.add_argument("--plan-out", help="计划输出路径（默认 <workspace>/plan.long.json）")
+    p_plan.set_defaults(func=cmd_plan)
+
     p_gen = sub.add_parser("generate", help="生成 auxiliary/<style>-long.png 商品长图")
-    p_gen.add_argument("workspace", help="商品工作区（如 output/<slug>）")
-    p_gen.add_argument("--style", choices=sorted(STYLE_NAMES), help="款式（默认读 meta.json 的 style）")
-    p_gen.add_argument("--color", help="主推色（默认读 meta.json 的 hero_color）")
-    p_gen.add_argument("--out", help="输出路径（默认 <workspace>/auxiliary/<style>-long.png）")
-    p_gen.add_argument("--prompt", help="直接覆盖内置 Prompt")
-    p_gen.add_argument("--prompt-file", help="从文件读取 Prompt（覆盖内置 Prompt）")
-    p_gen.add_argument("--aspect", default="2:3", choices=["2:3"], help="画幅比例（固定 2:3）")
-    p_gen.add_argument("--framing", default="七分身", help="构图（默认七分身，可选全身/半身）")
-    p_gen.add_argument(
-        "--scene", default="生活场景（极简室内或自然街头）", help="背景场景描述（默认极简室内或自然街头）"
-    )
+    p_gen.add_argument("workspace", nargs="?", help="商品工作区（如 output/<slug>；传 --plan 时可省略）")
+    p_gen.add_argument("--plan", help="直接使用已润色的 plan.long.json 执行")
+    _add_plan_args(p_gen)
     p_gen.add_argument("--forge-script", help="aionforge 的 forge.py 路径（默认自动探测同级 skill）")
     p_gen.add_argument(
         "--forge-cmd",
-        help="运行 forge.py 的解释器命令前缀（默认自动探测已装 httpx 的 python，也可传 \"python3\"）",
+        help="运行 forge.py 的命令前缀（默认优先已装 httpx 的 python，否则回退 uv run）",
     )
     p_gen.add_argument("--no-jpeg", action="store_true", help="超 3MB 时不降级为 JPG")
     p_gen.add_argument("--dry-run", action="store_true", help="只打印将执行的命令与 Prompt，不调用模型")
