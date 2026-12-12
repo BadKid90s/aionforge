@@ -5,7 +5,7 @@ description: >
   把印花图或参考款图重绘为纯白底商品图（bg_white）与模特主图（main）。
   当用户要求「印花出图」「把印花做成 T 恤商品图」「参考图重绘 / 翻新 / 竞品图改款」
   「结合工厂实拍底图生成短袖 / 长袖商品图」「生成模特主图 / 模特换装试穿」
-  「电商商品图 / 白底图 / SKU 图」时使用。
+  「电商商品图 / 白底图 / SKU 图」「给印花图和模特图一键出整套图 / 套图」时使用。
   只在修改 AionForge 代码、跑测试或纯讨论方案 / 电商运营而不需要实际出图时不要使用。
 ---
 
@@ -22,9 +22,11 @@ description: >
 ```text
 output/<slug>/
   meta.json                                  # 锁定的事实，供自查与下游读取
+  plan.white.json                            # 白底阶段计划草稿与执行状态（Agent 可润色）
+  plan.model.json                            # 模特阶段计划草稿与执行状态（Agent 可润色）
   bg_white/<style>-<color>.png               # 正面白底商品图（唯一衣服真相源）
   bg_white/<style>-<color>-back.png          # 有背面印花时才生成
-  main/<style>-<color>-hero.png              # 主推色模特主图（1:1）
+  main/<style>-<color>-hero.png              # 模特主图（1:1；同色多张时为 -hero-1/-hero-2…）
   .tmp/                                      # edit 覆盖同名文件前的自动备份
 ```
 
@@ -33,19 +35,75 @@ output/<slug>/
 **不生成详情图，也不生成商品长图。** 这两类素材与平台排版强绑定，交给下游环节按目标平台规范生成；
 本 Skill 只保证 `bg_white/` 与 `main/` 这两类通用素材干净可靠。
 
-## 第 0 步：环境自检
+## 一键套图（推荐入口）：`kit plan` → Agent 润色 → `kit run`
 
-脚本唯一的第三方依赖是 `httpx`，首次使用先装一次：
+用户只给**印花参考图**和**模特参考图**时，用 `forge.py kit` 分两阶段协作：**CLI 负责确定性部分**
+（底图路径、参考图顺序、命名、并发出图、备份、状态回写），**Agent 负责视觉理解与规划**
+（看印花/模特图、润色每张的 `prompt` 与姿势、逐张质检）。
+
+> 以下命令优先用 `uv run`（脚本自带 PEP 723 文件头，自动装 `httpx`）；没有 `uv` 时先 `pip install httpx`，把 `uv run` 换成 `python`。
+
+**开始前必须问清楚（一次问完，用户已说明的就不再问）：**
+
+1. 款式：短袖 `short` 还是长袖 `long`；
+2. 颜色：白底图要出哪些颜色（先跑 `catalog --style <款式>` 列出可选色给用户选），主推色是哪个；
+3. 模特图：要几张（N），以及分配方式——全用主推色 / 轮换多个颜色 / 逐张指定颜色与姿势；
+4. 印花在正面、背面还是两面都有（印花图能看出来就不问）。
+
+**阶段 1：白底商品图（T 恤 + 印花合成）**
 
 ```bash
-pip install httpx
-python skills/aionforge/scripts/forge.py doctor
+# 1) 生成草稿 plan.white.json 与 meta.json（不调模型）
+uv run skills/aionforge/scripts/forge.py kit plan --stage white \
+  --slug wild-soul --style short --colors 白,黑,浅灰 --hero-color 白 \
+  --front "素材/我的印花.png" [--back "素材/背面印花.png"] \
+  --model-ref "素材/模特.jpg" --keywords 美式复古,字母印花
+
+# 2) Agent 先看印花图，按 references/prompts.md 润色 plan.white.json 里每条 job 的 prompt
+#    （补充印花文字、画风、配色细节），再并发执行：
+uv run skills/aionforge/scripts/forge.py kit run --plan output/wild-soul/plan.white.json
+```
+
+- `--front` / `--back` 至少给一个；只给 `--back` 时正面出素面白底图。参考成衣/竞品图加 `--mode reference`。
+- 出完**逐张看图质检**（红线见下文第 4 步）。不合格的张：改 `plan.white.json` 里该条的 `prompt`（或用 `--extra` 追加红线），只重跑该 ID：
+  ```bash
+  uv run skills/aionforge/scripts/forge.py kit run --plan output/wild-soul/plan.white.json --only white-黑-front
+  ```
+- **白底图全部过检前不要进入阶段 2。**
+
+**阶段 2：模特上身主图（数量由用户决定）**
+
+```bash
+# 全用主推色，N 张自动轮换姿势/景别/场景
+uv run skills/aionforge/scripts/forge.py kit plan --stage model --slug wild-soul --count 4
+# 轮换多个颜色
+uv run skills/aionforge/scripts/forge.py kit plan --stage model --slug wild-soul --count 4 --colors 白,黑
+# 逐张指定「颜色[:姿势]」（优先于 --count；省略姿势则用预设）
+uv run skills/aionforge/scripts/forge.py kit plan --stage model --slug wild-soul \
+  --shot "白:正面半身极简棚拍" --shot "黑:全身城市街拍" --shot "浅灰"
+
+# Agent 看模特图并按需润色 plan.model.json 的姿势与 prompt 后执行：
+uv run skills/aionforge/scripts/forge.py kit run --plan output/wild-soul/plan.model.json
+```
+
+- 模特图默认读 `meta.json` 里的 `model_ref`，可用 `--model-ref` 覆盖；参考图自动组装为
+  `[bg_white 正面, bg_white 背面（有则加）, 模特图]`。
+- 命名：某色只有 1 张时为 `main/<style>-<color>-hero.png`，多张时为 `-hero-1.png`、`-hero-2.png`…
+- `kit run` 默认跳过已 `done` 的任务；传 `--only id1,id2` 可精确重跑指定任务，`--force` 重跑全部，`--dry-run` 仅预览，`--concurrency` 控制并发（默认 3）。
+- 两阶段跑完并质检通过后，输出交付清单。下文四步闭环是它的详细原理，也适用于需要逐张手工控制的场景。
+
+## 第 0 步：环境自检
+
+推荐使用 `uv run` 直接运行（脚本自带 PEP 723 文件头会自动安装 `httpx`）；无 `uv` 时先 `pip install httpx` 再用 `python`：
+
+```bash
+uv run skills/aionforge/scripts/forge.py doctor
 ```
 
 > 以下命令以仓库根目录为当前目录；若 Skill 安装在 agent 的 skills 目录，请把 `skills/aionforge` 替换为本 Skill 目录的绝对路径。
 
 `key_configured` 为 `false` 时，先让用户按 [.env.example](.env.example) 配置模型供应商
-（查找顺序：进程环境 > 当前目录 `.env` > `skills/aionforge/.env`），不要继续出图，也不要编造 Key。
+（查找顺序：进程环境 > 当前目录 `.env` > `~/.config/aionforge/.env` > `skills/aionforge/.env`），不要继续出图，也不要编造 Key。
 
 ## 四步闭环：思考 (Think) → 事实锁定 (Lock) → 生成 (Generate) → 检查 (Verify)
 
@@ -164,7 +222,7 @@ python skills/aionforge/scripts/forge.py edit \
 | 两类图的 Prompt 模板与逐图质检清单 | `references/prompts.md` |
 | 模型供应商环境变量模板与查找顺序 | `.env.example` |
 | 内置工厂底图（由 catalog 自动发现，新增款式即插即用） | `assets/factory/<style>/<color>/{front,back}.png` |
-| 出图、款式扫描与环境自检命令 | `scripts/forge.py`（`doctor` / `catalog` / `edit`） |
+| 出图、款式扫描与环境自检命令 | `scripts/forge.py`（`doctor` / `catalog` / `edit` / `kit plan` / `kit run`） |
 
 ## 交付与下游
 

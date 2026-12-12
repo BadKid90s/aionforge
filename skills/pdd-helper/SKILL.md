@@ -32,8 +32,9 @@ output/<slug>/
 
 > 没有 `meta.json` 时回退读取 `.forge/products/*/facts.json`；两者都没有时按目录名与图片推断。
 > `meta.json` 的 `style`（`short` / `long`）决定用「短袖」还是「长袖」属性母版。
+> 生成 2:3 商品长图时依赖同级的 `aionforge` Skill（`npx skills add BadKid90s/aionforge` 会一并安装两个 Skill）。
 
-依赖只需装一次（脚本均为普通 python 脚本，无包管理器要求）：
+推荐使用 `uv run` 直接运行脚本（均内置 PEP 723 文件头，自动按需安装依赖）；若未安装 `uv`，装一次依赖后把命令里的 `uv run` 换成 `python` 即可：
 
 ```bash
 pip install pillow websockets httpx
@@ -64,21 +65,25 @@ pip install pillow websockets httpx
 由本 Skill 基于工作区里已过检的 `main/` 主图 + `bg_white/` 白底图出图，`aionforge` 不参与。
 
 ```bash
-# 生成（参考图自动取 <style>-<hero_color> 的主图与白底图）
-python skills/pdd-helper/scripts/pdd_long_image.py generate <工作区>
+# 方式 1：先生成 plan.long.json 草稿，Agent 润色后再出图（推荐）
+uv run skills/pdd-helper/scripts/pdd_long_image.py plan <工作区>
+uv run skills/pdd-helper/scripts/pdd_long_image.py generate --plan <工作区>/plan.long.json
+
+# 方式 2：一步直接生成（参考图自动取 <style>-<hero_color> 的主图与白底图）
+uv run skills/pdd-helper/scripts/pdd_long_image.py generate <工作区>
 
 # 只看将要执行的命令与 Prompt，不调用模型
-python skills/pdd-helper/scripts/pdd_long_image.py generate <工作区> --dry-run
+uv run skills/pdd-helper/scripts/pdd_long_image.py generate <工作区> --dry-run
 
 # 单独校验已有长图是否合规
-python skills/pdd-helper/scripts/pdd_long_image.py check <工作区>
+uv run skills/pdd-helper/scripts/pdd_long_image.py check <工作区>
 ```
 
 - 产出固定落在 `auxiliary/<style>-long.png`；脚本会自动裁切/缩放到 `800×1200`，超 3MB 时降级为高质量 JPG。
 - Prompt 与逐图质检红线见 [long-image-prompt.md](references/long-image-prompt.md)；需要换构图或场景时用
-  `--framing 全身|七分身|半身`、`--scene "..."`，要整段改写用 `--prompt` / `--prompt-file`。
-- 复用 `aionforge` 的 `forge.py edit` 出图，因此同样需要配好图片模型 Key；缺 Key 时先停下让用户配置，
-  不要跳过也不要编造。运行器会自动挑一个装了 `httpx` 的 python 解释器，可用 `--forge-cmd` 覆盖。
+  `--framing 全身|七分身|半身`、`--scene "..."`，要整段改写用 `--prompt` / `--prompt-file` 或直接编辑 `plan.long.json`。
+- 复用 `aionforge` 的 `forge.py kit run` 出图，因此同样需要配好图片模型 Key 且同级已安装 `aionforge`；缺 Key 时先停下让用户配置，
+  不要跳过也不要编造。运行器优先用已装 `httpx` 的 python，找不到时自动回退到 `uv run`，也可用 `--forge-cmd` 覆盖。
 - 每出一张立刻看图质检：是否单人正面居中完整、非拼图非合成、模特与衣服和 `main/` 一致、零文字水印牛皮癣。
   不合格只重跑这一张（旧图自动备份到 `.tmp/`），同一张最多重试 2 次。
 

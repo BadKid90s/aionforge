@@ -10,6 +10,8 @@ python skills/aionforge/scripts/forge.py edit --ref <img> [--ref <img> ...] \
   --prompt "<填好的模板>" --out <目标路径> --aspect 1:1
 ```
 
+> `forge.py kit plan` 会按第 1、2 节模板生成草稿 `plan.<stage>.json`，Agent 应在 `kit run` 前结合印花与模特参考图润色每条任务的 `prompt`（补充印花文字、画风、构图与姿势细节）。
+
 ## 0. 参考图角色隔离（所有模板通用）
 
 | 参考图 | 唯一可提供的事实 | 严禁被它影响 |

@@ -12,9 +12,23 @@
 
 ## 快速开始
 
-### 1. 安装依赖
+### 1. 安装 Skill
 
-脚本只需要三个常见库，用你平时的 python 装一次就行：
+一条命令装到本机所有支持 Skills 的 Agent（Claude Code、Codex、Cursor、Gemini CLI、OpenCode 等），需要 Node.js：
+
+```bash
+npx skills add BadKid90s/aionforge -g
+```
+
+`-g` 装到用户目录，所有项目都能用；去掉则只装到当前项目。只装给某个 Agent 用 `-a claude-code`。该命令会一并安装 `aionforge` 与 `pdd-helper` 两个 Skill。
+
+> 其他 Agent：从 [Releases](https://github.com/BadKid90s/aionforge/releases) 下载 `skills.zip`，解压到 Agent 的 skills 目录（如 `~/.claude/skills/`），会得到 `aionforge` 与 `pdd-helper` 两个 Skill。
+
+### 2. 依赖说明
+
+所有脚本均自带 PEP 723 文件头，装了 `uv` 后直接 `uv run <脚本>` 会自动按需安装依赖，无需手动 `pip install`。
+
+如果本机没有 `uv`，用平时的 python 装一次即可：
 
 ```bash
 pip install httpx pillow websockets
@@ -22,52 +36,9 @@ pip install httpx pillow websockets
 
 | 依赖 | 用于 |
 | --- | --- |
-| `httpx` | `aionforge` 调图片模型；`pdd-helper` 生成长图时复用它的出图脚本 |
+| `httpx` | `aionforge` 调图片模型；`pdd-helper` 生成长图时复用它的 `forge.py kit run` |
 | `pillow` | `pdd-helper` 的合规检测、尺寸适配与长图校正 |
 | `websockets` | `pdd-helper` 的 CDP 浏览器自动化上架 |
-
-### 2. 安装插件
-
-**通用方式（推荐）**：一条命令装到本机所有支持 Skills 的 Agent（Claude Code、Codex、Cursor、Gemini CLI、OpenCode 等 70+ 种），需要 Node.js：
-
-```bash
-npx skills add BadKid90s/aionforge -g
-```
-
-`-g` 装到用户目录，所有项目都能用；去掉则只装到当前项目。只装给某个 Agent 用 `-a claude-code`。
-
-也可以用各平台自己的插件系统安装：
-
-**Claude Code**（在 Claude Code 对话框里输入）
-
-```
-/plugin marketplace add BadKid90s/aionforge
-/plugin install aionforge@aionforge
-```
-
-**Grok Build**
-
-```bash
-grok plugin install BadKid90s/aionforge
-```
-
-**Codex / ChatGPT 桌面版**
-
-```bash
-codex plugin marketplace add BadKid90s/aionforge
-```
-
-然后在 Codex 的 `/plugins`（或 ChatGPT 桌面版的 Plugins）里安装 `aionforge`。
-
-**Cursor**：用上面的通用方式 `npx skills add BadKid90s/aionforge -g -a cursor`。
-
-**Gemini CLI**
-
-```bash
-gemini extensions install https://github.com/BadKid90s/aionforge
-```
-
-> 其他 Agent：从 [Releases](https://github.com/BadKid90s/aionforge/releases) 下载 `skills.zip`，解压到 Agent 的 skills 目录（如 `~/.claude/skills/`），会得到 `aionforge` 与 `pdd-helper` 两个 Skill。
 
 ### 3. 配置图片模型 Key
 
@@ -109,7 +80,14 @@ source ~/.zshrc
 
 改完要**重启 Agent**（Claude Code / Grok / Codex），新开的进程才能读到。
 
-**方式 B：在工作目录放 `.env`（只对这个目录生效）**
+**方式 B：放进用户级配置 `~/.config/aionforge/.env`（所有项目通用，无需重启 Agent）**
+
+```bash
+mkdir -p ~/.config/aionforge
+echo 'XAI_API_KEY=xai-你的key' >> ~/.config/aionforge/.env
+```
+
+**方式 C：在工作目录放 `.env`（只对这个目录生效）**
 
 在你打算出图的目录新建 `.env`：
 
@@ -255,7 +233,7 @@ pdd_ready/
 
 **上架时提示缺尺码 / 运费模板或价格**：`pdd-helper` 会先读取 `references/default-config.json`；为空时会询问你选择，不会擅自决定。
 
-**更新插件**：`npx skills update`；Claude Code 里 `/plugin marketplace update aionforge`；Grok 用 `grok plugin update aionforge`；Gemini 用 `gemini extensions update aionforge`。
+**更新 Skill**：`npx skills update`。
 
 ## 进阶
 
@@ -276,34 +254,42 @@ pdd_ready/
 | `AIONFORGE_HTTP_RETRIES` | `2` | 断连 / 5xx 自动重试次数 |
 | `AIONFORGE_HTTP_BACKOFF` | `2` | 重试退避基数秒数（指数递增） |
 
-读取顺序：进程环境 > 当前目录 `.env` > Skill `.env`。一等供应商的专用 Base 优先于 `AIONFORGE_API_BASE`（后者只用于其它 OpenAI 兼容网关）。
+读取顺序：进程环境 > 当前目录 `.env` > `~/.config/aionforge/.env` > Skill `.env`。一等供应商的专用 Base 优先于 `AIONFORGE_API_BASE`（后者只用于其它 OpenAI 兼容网关）。
 
 ### 脚本命令
 
-Agent 会自动调用，一般不用手动跑。脚本用当前 python 直接执行即可（依赖见「安装依赖」）。
+Agent 会自动调用，一般不用手动跑。推荐使用 `uv run`（自动按 PEP 723 安装依赖）；无 `uv` 时用已装依赖的 `python` 执行。
 以下命令以仓库根目录为当前目录；若 Skill 安装在 agent 的 skills 目录，请把 `skills/aionforge` / `skills/pdd-helper` 替换为本 Skill 目录的绝对路径。
 
 ```bash
 # 出图（aionforge）
-python skills/aionforge/scripts/forge.py doctor
-python skills/aionforge/scripts/forge.py catalog
-python skills/aionforge/scripts/forge.py edit --ref <图> --ref <图> --prompt "<提示词>" --out <输出.png> --aspect 1:1
+uv run skills/aionforge/scripts/forge.py doctor
+uv run skills/aionforge/scripts/forge.py catalog
+uv run skills/aionforge/scripts/forge.py kit plan --stage white --slug wild-soul --style short --colors 白,黑 --front 素材/印花.png --model-ref 素材/模特.jpg
+uv run skills/aionforge/scripts/forge.py kit run --plan output/wild-soul/plan.white.json
+uv run skills/aionforge/scripts/forge.py kit plan --stage model --slug wild-soul --count 4
+uv run skills/aionforge/scripts/forge.py kit run --plan output/wild-soul/plan.model.json
+uv run skills/aionforge/scripts/forge.py edit --ref <图> --ref <图> --prompt "<提示词>" --out <输出.png> --aspect 1:1
 ```
 
 | `forge.py` 命令 | 作用 |
 | --- | --- |
 | `doctor` | 检查当前图片模型供应商配置与工厂素材目录 |
-| `catalog` | 列出内置工厂实拍底图款式与颜色 |
-| `edit` | 多图参考编辑并落盘，`--aspect` 支持 `1:1` / `2:3` / `3:2` |
+| `catalog` | 列出内置工厂实拍底图款式、颜色与版型/面料/深浅色事实 |
+| `kit plan` | 生成 `white` / `model` 阶段草稿 `plan.<stage>.json` 供 Agent 润色 |
+| `kit run` | 并发执行 `plan.json` 中的任务（支持 `--only` 单张重跑）并写回状态 |
+| `edit` | 单张多图参考编辑并落盘，`--aspect` 支持 `1:1` / `2:3` / `3:2` |
 
 ```bash
 # 上架（pdd-helper）
-python skills/pdd-helper/scripts/pdd_prepare.py check <工作区或图片目录>
-python skills/pdd-helper/scripts/pdd_prepare.py prepare <工作区或图片目录>
-python skills/pdd-helper/scripts/pdd_prepare.py generate-title <工作区目录>
-python skills/pdd-helper/scripts/pdd_prepare.py check-title "<最终标题>"
-python skills/pdd-helper/scripts/pdd_cdp_publish.py check-cdp
-python skills/pdd-helper/scripts/pdd_cdp_publish.py run <pdd_ready>/pdd_listing.json --mode draft
+uv run skills/pdd-helper/scripts/pdd_prepare.py check <工作区或图片目录>
+uv run skills/pdd-helper/scripts/pdd_long_image.py plan <工作区>
+uv run skills/pdd-helper/scripts/pdd_long_image.py generate --plan <工作区>/plan.long.json
+uv run skills/pdd-helper/scripts/pdd_prepare.py prepare <工作区或图片目录>
+uv run skills/pdd-helper/scripts/pdd_prepare.py generate-title <工作区目录>
+uv run skills/pdd-helper/scripts/pdd_prepare.py check-title "<最终标题>"
+uv run skills/pdd-helper/scripts/pdd_cdp_publish.py check-cdp
+uv run skills/pdd-helper/scripts/pdd_cdp_publish.py run <pdd_ready>/pdd_listing.json --mode draft
 ```
 
 详细流程见 [`skills/aionforge/SKILL.md`](skills/aionforge/SKILL.md) 与 [`skills/pdd-helper/SKILL.md`](skills/pdd-helper/SKILL.md)。
@@ -311,46 +297,37 @@ python skills/pdd-helper/scripts/pdd_cdp_publish.py run <pdd_ready>/pdd_listing.
 ### 项目结构
 
 ```text
-.claude-plugin/
-  plugin.json             # Claude Code / Grok Build 插件清单
-  marketplace.json        # 插件市场目录
-.codex-plugin/
-  plugin.json             # Codex 插件清单
-.agents/skills/
-  aionforge -> ../../skills/aionforge
-  pdd-helper -> ../../skills/pdd-helper
-plugin.json               # 通用 Agent Plugins 清单
-.cursor-plugin/
-  plugin.json             # Cursor 插件清单（上架 Cursor 市场用）
-gemini-extension.json     # Gemini CLI 扩展清单，上下文入口 GEMINI.md
+AGENTS.md                 # 开发规范与提交流程
+.agents/skills/           # 本地开发软链接（指向 skills/*）
 scripts/
   pre-commit              # 提交前 Ruff 检查
-  bump-version.sh         # 统一修改版本号
 skills/
   aionforge/
-    SKILL.md              # 入口：四步闭环 + Prompt 与质检
+    SKILL.md              # 入口：kit plan → Agent 润色 → kit run → 质检
     .env.example
-    assets/factory/       # 内置工厂实拍底图（short / long）
+    assets/factory/       # 内置工厂实拍底图（short / long + catalog.json）
     references/prompts.md # 白底图 / 主图 Prompt 模板与质检清单
-    scripts/forge.py      # doctor / catalog / edit（PEP 723）
+    scripts/forge.py      # doctor / catalog / kit plan / kit run / edit（PEP 723）
   pdd-helper/
     SKILL.md              # 拼多多上架六步流程
     assets/detail/        # 内置通用详情图（common / short / long）
     references/           # 平台规则、MMS / 通用浏览器上架流程、长图 Prompt、默认配置
     scripts/pdd_prepare.py        # 合规检测 / 适配 / 标题（PEP 723）
-    scripts/pdd_long_image.py     # 拼多多专属 2:3 商品长图生成（PEP 723）
+    scripts/pdd_long_image.py     # 拼多多专属 2:3 商品长图计划与校验（复用 forge.py kit run）
     scripts/pdd_cdp_publish.py    # CDP 长连接自动上架（PEP 723）
+tests/
+  test_forge.py
+  test_pdd_*.py
 ```
 
 ## 开发
 
 ```bash
 # 全量测试
-pip install pytest httpx pillow websockets
-python -m pytest skills/aionforge/scripts/tests skills/pdd-helper/scripts/tests -v
+uv run --with pytest --with httpx --with pillow --with websockets pytest tests -v
 
 # Ruff 规范检查
-pip install ruff && ruff check skills/aionforge/scripts skills/pdd-helper/scripts
+uvx ruff check skills/aionforge/scripts skills/pdd-helper/scripts tests
 
 # 校验 SKILL.md 是否符合 Agent Skills 规范（在仓库根目录）
 for d in skills/aionforge skills/pdd-helper; do
@@ -361,9 +338,7 @@ done
 发布新版本：
 
 ```bash
-scripts/bump-version.sh            # 查看各清单当前版本是否一致
-scripts/bump-version.sh X.Y.Z      # 统一改版本号
-git commit -am "chore: release vX.Y.Z" && git tag -a vX.Y.Z -m vX.Y.Z && git push --follow-tags
+git tag -a vX.Y.Z -m vX.Y.Z && git push --follow-tags
 git archive --format=zip -o dist/skills.zip HEAD:skills
 gh release create vX.Y.Z dist/skills.zip --title vX.Y.Z --generate-notes
 ```
