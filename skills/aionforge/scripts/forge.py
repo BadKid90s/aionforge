@@ -243,6 +243,8 @@ def discover_catalog(
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise ConfigError(f"无法解析 {meta_path}: {exc}") from exc
+        dark_colors = [str(c) for c in (meta.get("dark_colors") or [])]
+        dark_set = set(dark_colors)
         colors: list[dict[str, Any]] = []
         for color_dir in sorted(
             p for p in style_dir.iterdir() if p.is_dir() and not p.name.startswith(".")
@@ -250,13 +252,23 @@ def discover_catalog(
             front = _find_side_image(color_dir, ("front", "正面"))
             back = _find_side_image(color_dir, ("back", "背面"))
             if front or back:
-                colors.append({"color": color_dir.name, "front": front, "back": back})
+                colors.append(
+                    {
+                        "color": color_dir.name,
+                        "front": front,
+                        "back": back,
+                        "is_dark": color_dir.name in dark_set,
+                    }
+                )
         if colors:
             styles.append(
                 {
                     "id": str(meta.get("id") or style_dir.name),
                     "name": str(meta.get("name") or style_dir.name),
                     "cut": str(meta.get("cut") or ""),
+                    "fabric": str(meta.get("fabric") or ""),
+                    "print_area": dict(meta.get("print_area") or {}),
+                    "dark_colors": dark_colors,
                     "colors": colors,
                 }
             )

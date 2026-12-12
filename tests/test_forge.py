@@ -48,6 +48,26 @@ def test_discover_catalog_reads_builtin_styles() -> None:
             assert Path(entry["back"]).is_file()
 
 
+def test_discover_catalog_exposes_fabric_print_area_and_dark_colors() -> None:
+    forge = _load_forge()
+    result = forge.discover_catalog(ASSET_FACTORY)
+    styles = {item["id"]: item for item in result["styles"]}
+
+    short = styles["short"]
+    assert short["fabric"]
+    assert "front" in short["print_area"]
+    assert "黑" in short["dark_colors"]
+    short_dark = {c["color"]: c["is_dark"] for c in short["colors"]}
+    assert short_dark["黑"] is True
+    assert short_dark["白"] is False
+
+    long_style = styles["long"]
+    long_dark = {c["color"]: c["is_dark"] for c in long_style["colors"]}
+    assert long_dark["深灰"] is True
+    assert long_dark["藏青"] is True
+    assert long_dark["浅灰"] is False
+
+
 def test_discover_catalog_auto_discovers_new_style_without_catalog_json(tmp_path: Path) -> None:
     forge = _load_forge()
     hoodie = tmp_path / "hoodie" / "黑"
