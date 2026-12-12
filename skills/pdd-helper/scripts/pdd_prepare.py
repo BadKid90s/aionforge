@@ -299,9 +299,9 @@ def _resolve_detail_sources(
                 file=sys.stderr,
             )
             sources.extend(main_images)
-    else:  # both
-        sources.extend(main_images)
+    else:  # both：先通用详情图，再主图
         sources.extend(common_images)
+        sources.extend(main_images)
 
     seen: set[Path] = set()
     unique: list[Path] = []

@@ -117,7 +117,7 @@ python skills/pdd-helper/scripts/pdd_prepare.py prepare <工作区或图片目�
 
 | 模式 | 取图来源 |
 | --- | --- |
-| `both`（默认） | 工作区 `detail/` + `main/` 主图 + 内置通用详情图（按解析路径去重） |
+| `both`（默认） | 工作区 `detail/` + 内置通用详情图 + `main/` 主图（先通用详情图再主图，按解析路径去重） |
 | `common` | 工作区 `detail/` + 内置通用详情图；两者都空时回退 `main/` 主图 |
 | `main` | 工作区 `detail/` + `main/` 主图 |
 

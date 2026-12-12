@@ -500,7 +500,10 @@ def test_prepare_reads_meta_json_and_reuses_bg_white(tmp_path: Path) -> None:
     listing = json.loads((ws / "pdd_ready" / "pdd_listing.json").read_text(encoding="utf-8"))
     assert listing["profile"] == "短袖"
     assert listing["detail_mode"] == "both"
-    assert len(listing["detail_images"]) == 3  # 1 main + 1 common + 1 short
+    assert len(listing["detail_images"]) == 3  # 1 common + 1 short + 1 main
+    assert "01_fabric" in listing["detail_images"][0]
+    assert "02_size" in listing["detail_images"][1]
+    assert "short-白-hero" in listing["detail_images"][2]
     assert Path(listing["white_bg_image"]).is_file()
     assert Path(listing["long_image"]).is_file()
     assert listing["sku_colors"][0]["color"] == "白"

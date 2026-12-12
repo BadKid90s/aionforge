@@ -10,6 +10,6 @@
 
 详情图策略由 `prepare --detail-mode {both,common,main}` 控制，默认读取 `references/default-config.json` 的 `detail_mode`（默认 `both`）：
 
-- `both`：工作区 `detail/` + `main/` 主图 + 通用详情图（按解析路径去重）。
+- `both`：工作区 `detail/` + 通用详情图 + `main/` 主图（先通用详情图再主图，按解析路径去重）。
 - `common`：工作区 `detail/` + 通用详情图；两者都为空时回退使用 `main/` 主图。
 - `main`：工作区 `detail/` + `main/` 主图。
