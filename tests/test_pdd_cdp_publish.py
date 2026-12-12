@@ -160,13 +160,13 @@ def test_fetch_and_select_templates_via_cdp() -> None:
 
 
 def test_batch_set_sku_prices_via_cdp() -> None:
-    fake_ws = _FakeWebSocket({"Runtime.evaluate": {"result": {"value": True}}})
+    fake_ws = _FakeWebSocket({"Runtime.evaluate": {"result": {"value": 3}}})
 
     async def _run() -> None:
         client = pdd_cdp_publish.CDPClient("ws://127.0.0.1:9222/devtools/page/1")
         client._ws = fake_ws
-        ok = await pdd_cdp_publish._batch_set_sku_prices(client, 39.9, 49.9, 100)
-        assert ok is True
+        filled = await pdd_cdp_publish._batch_set_sku_prices(client, 39.9, 49.9, 100)
+        assert filled == 3
         assert fake_ws.sent[-1]["method"] == "Runtime.evaluate"
 
     asyncio.run(_run())

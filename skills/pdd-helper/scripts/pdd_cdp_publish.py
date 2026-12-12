@@ -979,9 +979,16 @@ async def _batch_set_sku_prices(
     group_price: float,
     single_price: float,
     stock: int = 100,
-) -> bool:
-    """点击并填写 SKU 批量设置（库存、拼单价、单买价）。"""
-    ok = await cdp.eval_js(
+) -> int:
+    """用「价格及库存」区顶部的批量栏一次设置全部 SKU，返回生效的数据行数。
+
+    实测要点（2026-12）：
+    - 顶部批量栏输入框的 placeholder 精确为「库存」「拼单价」「单买价」；
+    - 填好后必须点击文案恰为「批量设置」的按钮才会应用到所有颜色×尺码；
+    - 数据行容器是 [class*="TB_tr_"]（不是 <tr>），每行前 3 个可见 input 为库存/拼单价/单买价；
+    - 写完后读回所有行校验，避免「显示 OK 但实际没写入」。
+    """
+    filled = await cdp.eval_js(
         f"""(async () => {{
             const setValue = (inp, val) => {{
                 if (!inp) return false;
@@ -994,70 +1001,64 @@ async def _batch_set_sku_prices(
                 inp.blur();
                 return true;
             }};
+            const byPh = (ph) => Array.from(document.querySelectorAll('input'))
+                .find(i => i.getBoundingClientRect().height > 0 && (i.placeholder || '') === ph);
+            const st = byPh('库存'), g = byPh('拼单价'), s = byPh('单买价');
+            if (!st || !g || !s) return 0;
+            setValue(st, {json.dumps(str(stock))});
+            setValue(g, {json.dumps(str(group_price))});
+            setValue(s, {json.dumps(str(single_price))});
+            await new Promise(r => setTimeout(r, 300));
+            const btn = Array.from(document.querySelectorAll('span, button, a, div'))
+                .find(e => e.children.length === 0
+                    && (e.textContent || '').trim() === '批量设置'
+                    && e.getBoundingClientRect().height > 0);
+            if (!btn) return 0;
+            btn.click();
+            await new Promise(r => setTimeout(r, 500));
 
-            const header = Array.from(document.querySelectorAll('th, span, label, div'))
-                .find(el => el.children.length === 0 && (el.innerText || '').includes('拼单价'));
-            if (!header) return false;
-            let table = header;
-            while (table && table !== document.body
-                && table.querySelectorAll('input[placeholder="请输入"]').length < 4) {{
-                table = table.parentElement;
-            }}
-            if (!table || table === document.body) return false;
-
-            // 优先尝试「批量设置」弹窗；新版页面点击后可能没有输入项，此时走逐行填写。
-            const batchBtn = Array.from(document.querySelectorAll('button, a, span, div'))
-                .filter(el => el.children.length === 0 && (el.innerText || '').trim() === '批量设置')
-                .pop();
-            if (batchBtn) {{
-                batchBtn.click();
-                await new Promise(r => setTimeout(r, 350));
-                const scope = document.querySelector('.MDL_container_5-194-0, [role="dialog"], .be-modal')
-                    || table.parentElement;
-                const modalInputs = Array.from(scope.querySelectorAll('input'))
-                    .filter(el => el.getBoundingClientRect().height > 0
-                        && el !== batchBtn && !table.contains(el));
-                const findIn = (needle) => {{
-                    const byPlaceholder = modalInputs.find(el => (el.placeholder || '').includes(needle));
-                    if (byPlaceholder) return byPlaceholder;
-                    const lbl = Array.from(scope.querySelectorAll('span, label, th, div'))
-                        .find(el => (el.innerText || '').includes(needle) && el.querySelector('input'));
-                    return lbl?.querySelector('input') || null;
-                }};
-                const g = findIn('拼单价'), s = findIn('单买价'), st = findIn('库存');
-                if (g && s) {{
-                    setValue(g, {json.dumps(str(group_price))});
-                    setValue(s, {json.dumps(str(single_price))});
-                    if (st) setValue(st, {json.dumps(str(stock))});
-                    const confirm = Array.from(scope.querySelectorAll('button'))
-                        .find(el => ['确定', '确认', '应用', '提交'].includes((el.innerText || '').trim()));
-                    if (confirm) {{
-                        confirm.click();
-                        await new Promise(r => setTimeout(r, 350));
-                    }}
-                    return true;
-                }}
-            }}
-            document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', keyCode: 27, bubbles: true }}));
-
-            // 逐行填写：每行 4 个输入框 = 库存 / 拼单价 / 单买价 / 规格编码
-            const inputs = Array.from(table.querySelectorAll('input[placeholder="请输入"]'))
-                .filter(el => el.getBoundingClientRect().height > 0);
-            let rows = 0;
-            for (let i = 0; i + 2 < inputs.length; i += 4) {{
-                // 每次重新查询，避免 React 重渲染导致元素脱离
-                const fresh = Array.from(table.querySelectorAll('input[placeholder="请输入"]'))
-                    .filter(el => el.getBoundingClientRect().height > 0);
-                setValue(fresh[i], {json.dumps(str(stock))});
-                setValue(fresh[i + 1], {json.dumps(str(group_price))});
-                setValue(fresh[i + 2], {json.dumps(str(single_price))});
-                rows++;
-                await new Promise(r => setTimeout(r, 120));
-            }}
-            return rows > 0;
+            // 读回校验：统计所有已写入拼单价的行数
+            const rows = Array.from(document.querySelectorAll('[class*="TB_tr_"]')).filter(e => {{
+                const ins = Array.from(e.querySelectorAll('input'))
+                    .filter(i => i.getBoundingClientRect().height > 0);
+                return ins.length >= 3 && /已启用/.test(e.innerText || '');
+            }});
+            return rows.filter(tr => {{
+                const ins = Array.from(tr.querySelectorAll('input'))
+                    .filter(i => i.getBoundingClientRect().height > 0);
+                return ins[1] && ins[1].value === {json.dumps(str(group_price))};
+            }}).length;
         }})()"""
     )
-    return bool(ok)
+    return int(filled or 0)
+
+
+async def _fill_reference_price(cdp: CDPClient, price: float) -> bool:
+    """填写「商品参考价」（划线价）。实测其 input placeholder 为「应大于商品最大单买价」。"""
+    return bool(
+        await cdp.eval_js(
+            f"""(async () => {{
+                const setValue = (inp, val) => {{
+                    if (!inp) return false;
+                    const proto = Object.getOwnPropertyDescriptor(
+                        window.HTMLInputElement.prototype, 'value'
+                    );
+                    proto?.set?.call(inp, String(val));
+                    inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                    inp.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                    inp.blur();
+                    return true;
+                }};
+                const ref = Array.from(document.querySelectorAll('input'))
+                    .find(i => i.getBoundingClientRect().height > 0
+                        && /应大于商品最大单买价/.test(i.placeholder || ''));
+                if (!ref) return false;
+                setValue(ref, {json.dumps(str(price))});
+                await new Promise(r => setTimeout(r, 300));
+                return ref.value === {json.dumps(str(price))};
+            }})()"""
+        )
+    )
 
 
 async def _run_cdp_flow(
@@ -1302,8 +1303,14 @@ async def _run_cdp_flow(
             )
             print(
                 f"批量设置价格: 拼单价={group_price}, 单买价={single_price}, "
-                f"库存={stock} -> {'OK' if price_ok else 'SKIP'}"
+                f"库存={stock} -> {price_ok} 行"
             )
+
+        # 8b. 商品参考价（划线价）——可选字段，仅当 listing 配置了 reference_price 才填
+        ref_price = listing.get("reference_price")
+        if ref_price is not None:
+            ref_ok = await _fill_reference_price(cdp, float(ref_price))
+            print(f"商品参考价: {ref_price} -> {'OK' if ref_ok else 'SKIP'}")
 
         # 9. 选择邮费模板
         sh_ok = await _select_template_dropdown(cdp, "shipping", ship_tpl) if ship_tpl else False
